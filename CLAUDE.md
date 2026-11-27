@@ -1,0 +1,53 @@
+# CLAUDE.md — Spain Energy Lakehouse
+
+Portfolio project for a Senior Data Engineer role. It must show Java, AWS, AI and data modeling.
+Optimize for clarity over production hardening: the simplest piece that demonstrates the skill.
+
+## What it does
+Pulls Spain's electricity data (REE REData API, public) and weather (AEMET OpenData, free key) into an
+S3 lakehouse, models it as a star schema on Apache Iceberg, and publishes a daily LLM-written summary.
+
+## Architecture
+```
+EventBridge Scheduler -> Step Functions
+  1. ingestion  (Lambda, Java 21)  REE/AEMET -> s3://<bucket>/bronze/ (raw JSON)
+  2. spark-jobs (Spark 3.5, Java 17) bronze -> silver -> gold (Iceberg, Glue Data Catalog)
+  3. insights   (Lambda, Java 21)  forecast (Tribuo) + summary (LangChain4j)
+Athena queries gold. Failures -> SQS DLQ -> SNS email. Infra: AWS CDK (Java).
+```
+
+## Modules
+| Module | Java | Purpose |
+|---|---|---|
+| `domain` | 17 | Pure domain: value objects, records, rules. No AWS, no Spark, no I/O. |
+| `ingestion` | 21 | Lambda: hexagonal (domain / application / ports / adapters) |
+| `spark-jobs` | 17 | Spark Java Dataset API jobs, Deequ checks |
+| `insights` | 21 | Lambda: forecast + LLM summary |
+| `infra` | 21 | CDK app |
+
+`domain` and `spark-jobs` target Java 17 because Spark 3.5 (required by Deequ) does not support 21.
+
+## Rules
+- `domain` must never import `software.amazon.*`, `com.amazonaws.*` or `org.apache.spark.*` (enforced by ArchUnit).
+- Value objects for units and time (`Megawatts`, hourly intervals); never raw doubles across boundaries.
+- All timestamps stored in UTC; Spain local time only for presentation. Handle the 23/25-hour DST days.
+- Jobs are idempotent: re-running a day must not duplicate data (Iceberg `MERGE` / partition overwrite).
+- Pin every dependency version in the parent `pom.xml` properties.
+- Code, comments and README in English. Planning notes may be in Spanish.
+
+## Cost guardrails (everything must stay ~0 EUR)
+- Never put Lambdas in a VPC (NAT Gateway costs ~30 USD/month).
+- CloudWatch log retention: 7 days. AWS Budgets alert at 1 USD must exist before any deploy.
+- No Glue jobs, no MWAA. EMR Serverless only for explicit demo runs.
+
+## Workflow per story
+1. Write acceptance criteria in the issue.
+2. Log the **estimate without AI in `AI-LOG.md` before starting**.
+3. Generate tests from the acceptance criteria, review them, then implement.
+4. `mvn verify` green (tests + ArchUnit) before commit.
+5. Fill the AI-LOG row: real time, what AI did, what was corrected and why.
+
+## Commands
+- Build and test: `mvn -B verify`
+- One module: `mvn -B -pl ingestion -am verify`
+- Deploy (later): `cd infra && cdk deploy`

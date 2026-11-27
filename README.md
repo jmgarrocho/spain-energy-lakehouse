@@ -1,0 +1,44 @@
+# Spain Energy Lakehouse
+
+Serverless data lakehouse on AWS for Spain's electricity data: Java, Spark, Apache Iceberg,
+Step Functions and LLM-generated daily insights. Built with AI-assisted development, measured in [AI-LOG.md](AI-LOG.md).
+
+> Resumen: plataforma de datos sobre AWS que ingiere datos del sistema eléctrico español (REE) y de AEMET,
+> los modela en un lakehouse y genera un resumen diario con un LLM.
+
+**Status:** v1.0 in progress.
+
+## Architecture
+```mermaid
+flowchart LR
+    REE[REE REData API] --> ING
+    AEMET[AEMET OpenData] --> ING
+    SCH[EventBridge Scheduler] --> SF[Step Functions]
+    SF --> ING[Ingestion Lambda<br/>Java 21]
+    ING --> BR[(S3 bronze<br/>raw JSON)]
+    SF --> SP[Spark jobs<br/>Java 17]
+    BR --> SP
+    SP --> GD[(S3 silver/gold<br/>Iceberg)]
+    GD --- GC[Glue Data Catalog]
+    GC --> ATH[Athena]
+    SF --> INS[Insights Lambda<br/>forecast + LLM]
+    GD --> INS
+```
+
+## Modules
+| Module | Purpose |
+|---|---|
+| `domain` | Pure domain model (value objects, rules) |
+| `ingestion` | Lambda that pulls REE/AEMET into S3 bronze |
+| `spark-jobs` | Spark Java jobs: bronze → silver → gold |
+| `insights` | Forecast and LLM daily summary |
+| `infra` | AWS CDK app (Java) |
+
+## Build
+Requires JDK 21+ and Maven 3.9+.
+```bash
+mvn -B verify
+```
+
+## Decisions
+See [docs/adr](docs/adr).
