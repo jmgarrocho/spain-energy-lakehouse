@@ -25,21 +25,18 @@ public final class IngestReeDay {
     }
 
     /**
-     * Ingests the given day, or yesterday in Spain when empty.
+     * Ingests the given day, or yesterday in Spain when empty. The only entry point, so the date is always
+     * validated before any call to REE or S3.
      *
-     * @return the bronze keys written
      * @throws IllegalArgumentException if the date is malformed, today or in the future
+     * @throws dev.spainenergy.ingestion.ports.SourceUnavailableException if REE does not return usable data
      */
-    public List<String> ingest(Optional<String> date) {
-        return ingest(resolveDay(date));
+    public IngestionResult ingest(Optional<String> date) {
+        SpanishDay day = resolveDay(date);
+        return new IngestionResult(day, ingest(day));
     }
 
-    /**
-     * The day to ingest: the given ISO date, or yesterday in Spain when empty.
-     *
-     * @throws IllegalArgumentException if the date is malformed, today or in the future
-     */
-    public SpanishDay resolveDay(Optional<String> date) {
+    private SpanishDay resolveDay(Optional<String> date) {
         SpanishDay day = date.map(SpanishDay::parse).orElseGet(() -> SpanishDay.yesterday(clock));
         if (!day.isBeforeToday(clock)) {
             throw new IllegalArgumentException(
@@ -48,8 +45,7 @@ public final class IngestReeDay {
         return day;
     }
 
-    /** Ingests a validated day; see {@link #resolveDay}. */
-    public List<String> ingest(SpanishDay day) {
+    private List<String> ingest(SpanishDay day) {
         List<String> keys = new ArrayList<>();
         for (ReeDataset dataset : ReeDataset.values()) {
             // The whole body is in memory before writing: a failed fetch never leaves a partial object.
@@ -58,6 +54,6 @@ public final class IngestReeDay {
             store.put(key, response.body());
             keys.add(key);
         }
-        return List.copyOf(keys);
+        return keys;
     }
 }

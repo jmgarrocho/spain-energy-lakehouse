@@ -37,7 +37,7 @@ class IngestReeDayTest {
         byte[] body = reeBody("v1");
         source.respondingWith(body);
 
-        List<String> keys = useCase.ingest(Optional.of("2026-11-27"));
+        List<String> keys = useCase.ingest(Optional.of("2026-11-27")).keys();
 
         assertEquals(List.of(DEMAND_KEY_2026_11_27), keys);
         assertEquals(List.of(new Call(ReeDataset.DEMAND_REAL_TIME, SpanishDay.parse("2026-11-27"))), source.calls());
@@ -61,7 +61,7 @@ class IngestReeDayTest {
     void ingestsYesterdayInMadridWhenNoDateGiven() {
         source.respondingWith(reeBody("yesterday"));
 
-        List<String> keys = useCase.ingest(Optional.empty());
+        List<String> keys = useCase.ingest(Optional.empty()).keys();
 
         assertEquals(List.of(DEMAND_KEY_2026_11_27), keys);
         assertEquals(SpanishDay.parse("2026-11-27"), source.calls().get(0).day());
@@ -73,7 +73,8 @@ class IngestReeDayTest {
         Clock clock = Clock.fixed(Instant.parse("2026-07-15T22:30:00Z"), ZoneOffset.UTC);
         source.respondingWith(reeBody("summer"));
 
-        List<String> keys = new IngestReeDay(source, store, clock).ingest(Optional.empty());
+        List<String> keys =
+                new IngestReeDay(source, store, clock).ingest(Optional.empty()).keys();
 
         assertEquals(List.of("bronze/ree/demand-real-time/date=2026-07-15/demand-real-time.json"), keys);
     }
@@ -83,7 +84,8 @@ class IngestReeDayTest {
         Clock clock = Clock.fixed(Instant.parse("2026-03-30T04:00:00Z"), ZoneOffset.UTC);
         source.respondingWith(reeBody("dst"));
 
-        List<String> keys = new IngestReeDay(source, store, clock).ingest(Optional.empty());
+        List<String> keys =
+                new IngestReeDay(source, store, clock).ingest(Optional.empty()).keys();
 
         assertEquals(List.of("bronze/ree/demand-real-time/date=2026-03-29/demand-real-time.json"), keys);
         assertEquals(1, source.calls().size());
@@ -97,8 +99,8 @@ class IngestReeDayTest {
         byte[] second = reeBody("second");
         source.respondingWith(first, second);
 
-        List<String> firstKeys = useCase.ingest(Optional.of("2026-11-27"));
-        List<String> secondKeys = useCase.ingest(Optional.of("2026-11-27"));
+        List<String> firstKeys = useCase.ingest(Optional.of("2026-11-27")).keys();
+        List<String> secondKeys = useCase.ingest(Optional.of("2026-11-27")).keys();
 
         assertEquals(firstKeys, secondKeys);
         assertEquals(1, store.objects().size());
@@ -177,7 +179,7 @@ class IngestReeDayTest {
     void acceptsMadridYesterdayEvenThoughItIsTodayInUtc() {
         source.respondingWith(reeBody("edge"));
 
-        List<String> keys = useCase.ingest(Optional.of("2026-11-27"));
+        List<String> keys = useCase.ingest(Optional.of("2026-11-27")).keys();
 
         assertTrue(keys.contains(DEMAND_KEY_2026_11_27));
     }
@@ -192,10 +194,10 @@ class IngestReeDayTest {
 
         assertEquals(
                 List.of("bronze/ree/demand-real-time/date=2026-03-29/demand-real-time.json"),
-                laterUseCase.ingest(Optional.of("2026-03-29")));
+                laterUseCase.ingest(Optional.of("2026-03-29")).keys());
         assertEquals(
                 List.of("bronze/ree/demand-real-time/date=2026-10-25/demand-real-time.json"),
-                laterUseCase.ingest(Optional.of("2026-10-25")));
+                laterUseCase.ingest(Optional.of("2026-10-25")).keys());
         assertEquals(2, store.objects().size());
         assertEquals(SpanishDay.parse("2026-03-29"), source.calls().get(0).day());
         assertEquals(SpanishDay.parse("2026-10-25"), source.calls().get(1).day());

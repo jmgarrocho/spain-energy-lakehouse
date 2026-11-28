@@ -2,12 +2,11 @@ package dev.spainenergy.ingestion.adapters.in;
 
 import com.amazonaws.services.lambda.runtime.Context;
 import com.amazonaws.services.lambda.runtime.RequestHandler;
-import dev.spainenergy.domain.SpanishDay;
 import dev.spainenergy.ingestion.adapters.out.ree.ReeHttpClient;
 import dev.spainenergy.ingestion.adapters.out.s3.S3RawStore;
 import dev.spainenergy.ingestion.application.IngestReeDay;
+import dev.spainenergy.ingestion.application.IngestionResult;
 import java.time.Clock;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -37,12 +36,11 @@ public final class IngestionHandler implements RequestHandler<Map<String, Object
     public Map<String, Object> handleRequest(Map<String, Object> event, Context context) {
         Optional<String> date =
                 Optional.ofNullable(event).map(e -> e.get("date")).map(Object::toString);
-        SpanishDay day = useCase.resolveDay(date);
-        List<String> keys = useCase.ingest(day);
+        IngestionResult result = useCase.ingest(date);
         if (context != null) {
-            context.getLogger().log("Wrote " + keys);
+            context.getLogger().log("Wrote " + result.keys());
         }
-        return Map.of("date", day.toString(), "keys", keys);
+        return Map.of("date", result.day().toString(), "keys", result.keys());
     }
 
     private static IngestReeDay defaultUseCase() {
