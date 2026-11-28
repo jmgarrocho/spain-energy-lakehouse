@@ -40,6 +40,18 @@ Requires JDK 21+ and Maven 3.9+.
 mvn -B verify
 ```
 
+## Deploy
+Requires Node.js and the AWS CDK CLI, plus an AWS profile. The budget stack (1 USD alert) goes first: it needs
+no bootstrap, so it exists before anything else.
+```bash
+mvn -B package
+cd infra
+cdk deploy LakehouseBudget -c alertEmail=<your email>
+cdk bootstrap                                 # once per account and region
+cdk deploy Lakehouse -c alertEmail=<your email>
+```
+Then confirm the SNS subscription email. Details: [infra/CLAUDE.md](infra/CLAUDE.md).
+
 ## How it is built
 AI-assisted, with three human checkpoints per story and deterministic guardrails:
 [docs/AI-WORKFLOW.md](docs/AI-WORKFLOW.md). Backlog: [docs/BACKLOG.md](docs/BACKLOG.md) ·

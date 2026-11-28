@@ -12,7 +12,12 @@ import org.apache.spark.sql.SparkSession;
  * invalid data fails the job before any write. Re-running a day replaces its values, never duplicates them.
  * Each successful load appends one lineage row to {@link LoadAudit}.
  *
- * <p>Usage: {@code --date 2026-11-27 --bronze-root s3://bucket --catalog glue --warehouse s3://bucket/warehouse}
+ * <p>Usage: {@code --date 2026-11-27 --bronze-root s3://<bucket> --catalog glue --warehouse s3://<bucket>}
+ *
+ * <p>On AWS, Iceberg's GlueCatalog puts new tables under the Glue database {@code locationUri} set by CDK
+ * ({@code s3://<bucket>/silver/<table>}, {@code .../gold/<table>}) and only falls back to {@code <warehouse>/<db>.db}
+ * without one (Iceberg 1.12.0 {@code GlueCatalog.defaultWarehouseLocation}; checked in #5). The Spark role can only
+ * write {@code silver/} and {@code gold/}, so pass the bucket root as the warehouse.
  */
 public final class BronzeToSilverJob {
 

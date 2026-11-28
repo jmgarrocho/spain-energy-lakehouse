@@ -22,7 +22,8 @@ import org.apache.spark.sql.SparkSession;
  * version gold was built from. A day missing in silver fails the job before any write; re-running a day makes
  * the day in gold equal to the current silver, never duplicates it.
  *
- * <p>Usage: {@code --date 2026-11-27 --catalog glue --warehouse s3://bucket/warehouse}
+ * <p>Usage: {@code --date 2026-11-27 --catalog glue --warehouse s3://<bucket>} (table locations: see
+ * {@link BronzeToSilverJob}).
  */
 public final class SilverToGoldJob {
 
