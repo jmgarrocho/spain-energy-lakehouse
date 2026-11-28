@@ -1,6 +1,5 @@
 package dev.spainenergy.infra;
 
-import static dev.spainenergy.infra.InfraFixtures.ingestionFunctionId;
 import static dev.spainenergy.infra.InfraFixtures.onlyLogicalId;
 import static dev.spainenergy.infra.InfraFixtures.props;
 import static dev.spainenergy.infra.InfraFixtures.render;
@@ -16,7 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import software.amazon.awscdk.assertions.Template;
 
-/** Criterion 4: daily schedule, DST-safe. */
+/** Criterion 4 of #5: daily schedule, DST-safe. Its target (the DailyPipeline, #9) is in DailyPipelineTest. */
 class DailyScheduleTest {
 
     @TempDir
@@ -43,13 +42,6 @@ class DailyScheduleTest {
     void usesMadridTimeZoneSoDstDaysKeep0600Local() {
         // A UTC cron would drift to 07:00/08:00 local across the 23/25-hour DST days; the time zone fixes that.
         assertEquals("Europe/Madrid", schedule.get("ScheduleExpressionTimezone"));
-    }
-
-    @Test
-    void targetsTheIngestionLambda() {
-        String fnId = ingestionFunctionId(template);
-
-        assertEquals("${" + fnId + ".Arn}", render(target.get("Arn")));
     }
 
     @Test
