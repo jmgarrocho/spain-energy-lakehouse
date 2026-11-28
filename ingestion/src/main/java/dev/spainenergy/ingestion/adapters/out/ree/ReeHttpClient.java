@@ -5,7 +5,6 @@ import dev.spainenergy.ingestion.application.ReeDataset;
 import dev.spainenergy.ingestion.ports.EnergyDataSource;
 import dev.spainenergy.ingestion.ports.RawResponse;
 import dev.spainenergy.ingestion.ports.SourceUnavailableException;
-import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -13,6 +12,10 @@ import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * REE REData API client. The API takes local (Spain) times, so a day is always {@code T00:00}–{@code T23:59},
@@ -45,14 +48,24 @@ public final class ReeHttpClient implements EnergyDataSource {
                 .header("Accept", "application/json")
                 .GET()
                 .build();
+        // HttpRequest.timeout only covers the wait for the response headers, not the body, so the whole
+        // exchange gets a hard deadline here (a server that trickles the body would otherwise hang the Lambda).
+        CompletableFuture<HttpResponse<byte[]>> pending =
+                http.sendAsync(request, HttpResponse.BodyHandlers.ofByteArray());
         HttpResponse<byte[]> response;
         try {
-            response = http.send(request, HttpResponse.BodyHandlers.ofByteArray());
-        } catch (HttpTimeoutException e) {
+            response = pending.get(requestTimeout.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            pending.cancel(true);
             throw failure(dataset, day, "timeout after " + requestTimeout, e);
-        } catch (IOException e) {
-            throw failure(dataset, day, "I/O error: " + e.getMessage(), e);
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof HttpTimeoutException) {
+                throw failure(dataset, day, "timeout after " + requestTimeout, cause);
+            }
+            throw failure(dataset, day, "I/O error: " + cause.getMessage(), cause);
         } catch (InterruptedException e) {
+            pending.cancel(true);
             Thread.currentThread().interrupt();
             throw failure(dataset, day, "interrupted", e);
         }

@@ -48,6 +48,7 @@ class ReeHttpClientTest {
     private volatile int status = 200;
     private volatile byte[] body = "{}".getBytes(StandardCharsets.UTF_8);
     private volatile long delayMillis = 0;
+    private volatile boolean slowBody = false;
 
     @BeforeEach
     void startServer() throws IOException {
@@ -72,6 +73,18 @@ class ReeHttpClientTest {
         try {
             if (delayMillis > 0) {
                 releaseSlowHandlers.await(delayMillis, TimeUnit.MILLISECONDS);
+            }
+            if (slowBody) {
+                // Headers right away, then one byte every 500 ms (chunked): the body takes ~3 s.
+                exchange.sendResponseHeaders(status, 0);
+                try (OutputStream out = exchange.getResponseBody()) {
+                    for (int i = 0; i < 6 && releaseSlowHandlers.getCount() > 0; i++) {
+                        out.write('x');
+                        out.flush();
+                        releaseSlowHandlers.await(500, TimeUnit.MILLISECONDS);
+                    }
+                }
+                return;
             }
             byte[] payload = body;
             exchange.sendResponseHeaders(status, payload.length == 0 ? -1 : payload.length);
@@ -197,6 +210,22 @@ class ReeHttpClientTest {
     @Test
     void timeoutFailsNamingDatasetDateAndTimeout() {
         delayMillis = 3_000;
+        long started = System.nanoTime();
+
+        SourceUnavailableException e = assertThrows(
+                SourceUnavailableException.class,
+                () -> client(SHORT_TIMEOUT).fetch(ReeDataset.DEMAND_REAL_TIME, SpanishDay.parse("2026-11-27")));
+
+        long elapsedMillis = Duration.ofNanos(System.nanoTime() - started).toMillis();
+        assertTrue(elapsedMillis < 2_000, "should give up near the request timeout, took " + elapsedMillis + " ms");
+        assertNamesDatasetAndDate(e.getMessage(), "2026-11-27");
+        assertTrue(e.getMessage().toLowerCase().contains("timeout"), "message should say timeout: " + e.getMessage());
+    }
+
+    @Test
+    void slowBodyAfterHeadersStillTimesOut() {
+        // HttpRequest.timeout only covers the wait for the headers; the client must enforce a deadline on the body.
+        slowBody = true;
         long started = System.nanoTime();
 
         SourceUnavailableException e = assertThrows(
