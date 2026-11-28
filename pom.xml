@@ -36,6 +36,12 @@
         <aws.cdk.version>2.278.0</aws.cdk.version>
         <constructs.version>10.8.1</constructs.version>
 
+        <!-- AI -->
+        <langchain4j.version>1.24.0</langchain4j.version>
+        <!-- insights only: the same Jackson as langchain4j-core 1.24.0. Not in dependencyManagement, because a
+             managed version would also override Spark's own Jackson in spark-jobs and break it. -->
+        <jackson.version>2.23.0</jackson.version>
+
         <!-- Testing -->
         <junit.version>6.1.3</junit.version>
         <archunit.version>1.5.1</archunit.version>
@@ -90,6 +96,16 @@
                 <groupId>org.apache.iceberg</groupId>
                 <artifactId>iceberg-aws-bundle</artifactId>
                 <version>${iceberg.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>dev.langchain4j</groupId>
+                <artifactId>langchain4j-core</artifactId>
+                <version>${langchain4j.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>dev.langchain4j</groupId>
+                <artifactId>langchain4j-bedrock</artifactId>
+                <version>${langchain4j.version}</version>
             </dependency>
             <dependency>
                 <groupId>software.amazon.awscdk</groupId>

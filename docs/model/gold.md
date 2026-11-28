@@ -86,6 +86,15 @@ REE is (unverified), so the names stay neutral.
 - Order: `dim_series`, `dim_date`, fact, audit row. Iceberg commits are atomic per table only; if a later step fails,
   re-running the day writes everything again.
 - Silver revised after gold ran needs a gold re-run; Step Functions (#9) always runs both layers for a day.
+- A gold re-run for a day must re-run insights for that day too: the daily summary (#12) stores no gold snapshot
+  id, so a summary built before the re-run is stale and nothing else would tell (decided in #12).
+
+## Consumers
+- **insights daily summary (#12):** reads `fact_demand_hourly` joined to `dim_series` for `series_code IN ('real',
+  'forecasted')` and one `date_key` (one partition), columns `hour_start_utc`, `avg_demand_mw`, `min_demand_mw`,
+  `max_demand_mw` and `interval_count`. It pivots the two series in Java rather than through a wide view (ADR-002)
+  and fails unless both series have one row per hour of the day with `interval_count = 12`. Output:
+  [insights.md](insights.md).
 
 ## Lineage
 Each successful run appends one row to [`silver.load_audit`](silver.md#silverload_audit) with
