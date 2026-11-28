@@ -7,8 +7,9 @@ disable-model-invocation: true
 
 # /new-story $ARGUMENTS
 
-You run a whole story. There are exactly **two human checkpoints**: approving the story (step 2) and
-reviewing the PR (after step 5). Between them, work autonomously.
+You run a whole story. There are exactly **three human checkpoints**: approving the story (step 2),
+deciding the open review points one by one before the PR (inside step 5), and merging the PR (after step 5).
+Between them, work autonomously.
 
 ## 1. Gather context (no changes yet)
 - `gh issue view $ARGUMENTS` — title, component and reference estimate.
@@ -52,4 +53,5 @@ human approves both; if they change the hours, use their number. **Do not contin
 3. If a decision deserves it, write it with `/adr`.
 
 ## 5. Finish
-Run the `/finish-story` procedure (review, fixes, AI-LOG, commit, PR). Then stop and give the human the PR link.
+Run the `/finish-story` procedure (review, fixes, checkpoint 2 on the open points, AI-LOG, commit, PR).
+Then stop and give the human the PR link.
