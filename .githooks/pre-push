@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Runs the full build before any push. Enable once per clone: git config core.hooksPath .githooks
+echo "pre-push: mvn -B -q verify"
+mvn -B -q verify || { echo "pre-push: build failed, push aborted." >&2; exit 1; }

@@ -9,3 +9,6 @@ cdk.out/
 *.log
 spark-warehouse/
 metastore_db/
+
+# Claude Code personal settings
+.claude/settings.local.json

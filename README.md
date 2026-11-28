@@ -40,5 +40,10 @@ Requires JDK 21+ and Maven 3.9+.
 mvn -B verify
 ```
 
+## How it is built
+AI-assisted, with two human checkpoints per story and deterministic guardrails:
+[docs/AI-WORKFLOW.md](docs/AI-WORKFLOW.md). Backlog: [docs/BACKLOG.md](docs/BACKLOG.md) ·
+board: [GitHub Project](https://github.com/users/jmgarrocho/projects/7).
+
 ## Decisions
 See [docs/adr](docs/adr).
