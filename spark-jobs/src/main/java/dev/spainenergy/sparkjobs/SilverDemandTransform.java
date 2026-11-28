@@ -1,6 +1,7 @@
 package dev.spainenergy.sparkjobs;
 
 import static org.apache.spark.sql.functions.col;
+import static org.apache.spark.sql.functions.collect_set;
 import static org.apache.spark.sql.functions.count;
 import static org.apache.spark.sql.functions.countDistinct;
 import static org.apache.spark.sql.functions.from_utc_timestamp;
@@ -16,6 +17,7 @@ import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeSet;
 import org.apache.spark.sql.Column;
 import org.apache.spark.sql.Dataset;
 import org.apache.spark.sql.Row;
@@ -43,7 +45,7 @@ public final class SilverDemandTransform {
 
     private SilverDemandTransform() {}
 
-    /** Columns: series, interval_start_utc, local_date, local_hour, demand_mw, source_last_update. */
+    /** Columns: series, interval_start_utc, local_date, local_hour, demand_mw, source_last_update_utc. */
     public static Dataset<Row> toSilver(Dataset<Row> bronze) {
         Column start = to_timestamp(col("datetime"), REE_DATETIME);
         // The session time zone is UTC, so from_utc_timestamp gives Madrid wall-clock time.
@@ -54,7 +56,7 @@ public final class SilverDemandTransform {
                 to_date(local).as("local_date"),
                 hour(local).as("local_hour"),
                 col("value").as("demand_mw"),
-                to_timestamp(col("last_update"), REE_DATETIME).as("source_last_update"));
+                to_timestamp(col("last_update"), REE_DATETIME).as("source_last_update_utc"));
     }
 
     /** Null for an unknown type, which {@link #validate} reports. */
@@ -67,7 +69,8 @@ public final class SilverDemandTransform {
     }
 
     /**
-     * Checks the whole day in one pass: rows exist, every series is known, keys are complete and unique, every
+     * Checks the whole day in one pass: rows exist, every series is known and all of them are present (a missing
+     * series would otherwise be deleted from silver by the merge), keys are complete and unique, every
      * interval is on the 5-minute grid inside the day's UTC bounds, every demand is a non-negative number and
      * every row has REE's last-update time. Parsing failures show up here as nulls (Spark's ANSI mode is off).
      *
@@ -88,7 +91,8 @@ public final class SilverDemandTransform {
                         flagged(start.cast("long").mod(INTERVAL_SECONDS).notEqual(0)),
                         flagged(demand.isNull().or(demand.isNaN())),
                         flagged(demand.lt(0)),
-                        flagged(col("source_last_update").isNull()))
+                        flagged(col("source_last_update_utc").isNull()),
+                        collect_set(series))
                 .first();
         long rows = stats.getLong(0);
         if (rows == 0) {
@@ -107,6 +111,11 @@ public final class SilverDemandTransform {
         addIf(problems, stats.getLong(7), "null demand values");
         addIf(problems, stats.getLong(8), "negative demand values");
         addIf(problems, stats.getLong(9), "rows without a valid last-update time");
+        TreeSet<String> missing = new TreeSet<>(SERIES.values());
+        missing.removeAll(stats.<String>getList(10));
+        if (!missing.isEmpty()) {
+            problems.add("missing series " + missing);
+        }
         if (!problems.isEmpty()) {
             throw new InvalidBronzeDataException("Invalid bronze data for " + day + ": " + String.join(", ", problems));
         }

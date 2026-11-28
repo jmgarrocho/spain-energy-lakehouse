@@ -1,6 +1,7 @@
 package dev.spainenergy.sparkjobs;
 
 import dev.spainenergy.domain.SpanishDay;
+import java.time.Instant;
 import org.apache.spark.SparkException;
 import org.apache.spark.sql.Dataset;
 import org.apache.spark.sql.Row;
@@ -9,6 +10,7 @@ import org.apache.spark.sql.SparkSession;
 /**
  * Bronze REE demand JSON for one Spanish day to {@code silver.ree_demand}. All or nothing: a missing dataset or
  * invalid data fails the job before any write. Re-running a day replaces its values, never duplicates them.
+ * Each successful load appends one lineage row to {@link LoadAudit}.
  *
  * <p>Usage: {@code --date 2026-11-27 --bronze-root s3://bucket --catalog glue --warehouse s3://bucket/warehouse}
  */
@@ -38,16 +40,33 @@ public final class BronzeToSilverJob {
     }
 
     static void run(SparkSession spark, JobArgs args) {
+        Instant loadedAt = Instant.now();
         SpanishDay day = args.day();
         BronzeDatasets.requireComplete(spark, args.bronzeRoot(), day);
+        String path = BronzeDatasets.path(args.bronzeRoot(), BronzeDatasets.DEMAND, day);
         Dataset<Row> silver = null;
         try {
-            Dataset<Row> bronze =
-                    ReeDemandReader.read(spark, BronzeDatasets.path(args.bronzeRoot(), BronzeDatasets.DEMAND, day));
-            // Cached so validation and the merge read the file once and see the same rows.
+            Dataset<Row> bronze = ReeDemandReader.read(spark, path);
+            // Cached so validation and the merge normally read the file once. cache() keeps the lineage: if blocks
+            // are lost, Spark re-reads bronze. That is safe only because bronze for the day does not change while
+            // the job runs (Step Functions runs ingestion before this job, never at the same time). A manual
+            // re-run must not overlap an ingestion of the same day. The bronze hash is a separate read under
+            // the same assumption.
             silver = SilverDemandTransform.toSilver(bronze).cache();
             validate(silver, day);
+            String sha256 = LoadAudit.sha256(spark, path);
             SilverDemandWriter.merge(spark, silver, day);
+            // After the merge the day in silver is exactly these rows.
+            LoadAudit.append(
+                    spark,
+                    new LoadAudit.Entry(
+                            "silver.ree_demand",
+                            day,
+                            loadedAt,
+                            path,
+                            sha256,
+                            silver.count(),
+                            LoadAudit.latestSnapshotId(spark, SilverDemandWriter.TABLE)));
         } finally {
             if (silver != null) {
                 silver.unpersist();

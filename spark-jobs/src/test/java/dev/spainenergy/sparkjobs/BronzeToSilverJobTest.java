@@ -1,6 +1,7 @@
 package dev.spainenergy.sparkjobs;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -12,7 +13,10 @@ import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -38,6 +42,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 class BronzeToSilverJobTest {
 
     private static final String TABLE = "lake.silver.ree_demand";
+    private static final String AUDIT = "lake.silver.load_audit";
     private static final String DATASET = "demand-real-time";
     private static final List<String> SERIES = List.of("real", "scheduled", "forecasted", "total_scheduled");
 
@@ -52,6 +57,8 @@ class BronzeToSilverJobTest {
     @BeforeAll
     static void startSpark() {
         spark = SparkSessions.local(warehouse.toString());
+        // On AWS the Glue database is created by CDK (#5), never by the job; the test plays that role.
+        spark.sql("CREATE NAMESPACE IF NOT EXISTS " + SparkSessions.CATALOG + ".silver");
     }
 
     @AfterAll
@@ -64,6 +71,7 @@ class BronzeToSilverJobTest {
     @AfterEach
     void dropTable() {
         spark.sql("DROP TABLE IF EXISTS " + TABLE + " PURGE");
+        spark.sql("DROP TABLE IF EXISTS " + AUDIT + " PURGE");
     }
 
     // ---------------------------------------------------------------- happy path
@@ -80,7 +88,7 @@ class BronzeToSilverJobTest {
         assertColumn(schema, "local_date", DataTypes.DateType);
         assertColumn(schema, "local_hour", DataTypes.IntegerType);
         assertColumn(schema, "demand_mw", DataTypes.DoubleType);
-        assertColumn(schema, "source_last_update", DataTypes.TimestampType);
+        assertColumn(schema, "source_last_update_utc", DataTypes.TimestampType);
 
         assertEquals(expectedCounts(288), rowsPerSeries());
         assertEquals(4L * 288, distinctGrainKeys(), "grain (series, interval_start_utc) must be unique");
@@ -95,7 +103,7 @@ class BronzeToSilverJobTest {
 
         // First Real value in bronze: 2026-11-27T00:00:00.000+01:00, 29499, last-update 2026-11-28T02:37:05+01:00
         Row first = spark.sql("SELECT CAST(local_date AS STRING), local_hour, demand_mw,"
-                        + " CAST(source_last_update AS LONG) FROM " + TABLE
+                        + " CAST(source_last_update_utc AS LONG) FROM " + TABLE
                         + " WHERE series = 'real' AND CAST(interval_start_utc AS LONG) = "
                         + Instant.parse("2026-11-26T23:00:00Z").getEpochSecond())
                 .collectAsList()
@@ -224,6 +232,80 @@ class BronzeToSilverJobTest {
         assertEquals(otherDayRows, spark.table(TABLE).where(otherDay).count());
         assertEquals(otherDaySum, sumDemand(otherDay), 1e-6);
         assertEquals(4L * 300 + 4L * 288, spark.table(TABLE).count());
+    }
+
+    @Test
+    void rerunDeletesIntervalsNoLongerInBronzeForThatDayOnly() {
+        copyFixture("2026-10-25");
+        copyFixture("2026-11-27");
+        BronzeToSilverJob.run(spark, args("2026-10-25"));
+        BronzeToSilverJob.run(spark, args("2026-11-27"));
+
+        writeBronze("2026-11-27", reeJson(value("23921", "2026-11-27T00:00:00.000+01:00")));
+        BronzeToSilverJob.run(spark, args("2026-11-27"));
+
+        // One interval left per series: the other 287 of each are deleted.
+        assertEquals(
+                4L, spark.table(TABLE).where("local_date = DATE '2026-11-27'").count());
+        assertEquals(
+                4L * 300,
+                spark.table(TABLE).where("local_date = DATE '2026-10-25'").count());
+    }
+
+    // ---------------------------------------------------------------- load audit
+
+    @Test
+    void eachLoadAppendsOneAuditRowWithBronzeHashAndSnapshot() throws Exception {
+        copyFixture("2026-11-27");
+        Instant before = Instant.now();
+
+        BronzeToSilverJob.run(spark, args("2026-11-27"));
+
+        List<Row> audit = auditRows();
+        assertEquals(1, audit.size());
+        Row row = audit.get(0);
+        assertEquals("silver.ree_demand", row.getAs("table_name"));
+        assertEquals("2026-11-27", row.getAs("local_date").toString());
+        assertTrue(((String) row.getAs("bronze_path")).endsWith("date=2026-11-27/" + DATASET + ".json"));
+        assertEquals(sha256Hex(bronzeFile(bronzeRoot, "2026-11-27")), row.getAs("bronze_sha256"));
+        assertEquals(4L * 288, (long) row.getAs("rows_written"));
+        long latestSnapshot = spark.sql(
+                        "SELECT snapshot_id FROM " + TABLE + ".snapshots ORDER BY committed_at DESC LIMIT 1")
+                .first()
+                .getLong(0);
+        assertEquals(latestSnapshot, (long) row.getAs("snapshot_id"));
+        assertTrue(!((Timestamp) row.getAs("loaded_at_utc")).toInstant().isBefore(before.minusSeconds(1)));
+    }
+
+    @Test
+    void rerunAppendsASecondAuditRowAndKeepsTheFirst() throws Exception {
+        copyFixture("2026-11-27");
+        BronzeToSilverJob.run(spark, args("2026-11-27"));
+        String firstHash = sha256Hex(bronzeFile(bronzeRoot, "2026-11-27"));
+
+        writeBronze("2026-11-27", reeJson(value("23921", "2026-11-27T00:00:00.000+01:00")));
+        BronzeToSilverJob.run(spark, args("2026-11-27"));
+
+        List<Row> audit = auditRows();
+        assertEquals(2, audit.size());
+        assertEquals(firstHash, audit.get(0).getAs("bronze_sha256"));
+        assertEquals(4L * 288, (long) audit.get(0).getAs("rows_written"));
+        assertEquals(
+                sha256Hex(bronzeFile(bronzeRoot, "2026-11-27")), audit.get(1).getAs("bronze_sha256"));
+        assertEquals(4L, (long) audit.get(1).getAs("rows_written"));
+        assertNotEquals(
+                (String) audit.get(0).getAs("bronze_sha256"), audit.get(1).getAs("bronze_sha256"));
+    }
+
+    @Test
+    void failedLoadWritesNoAuditRow() {
+        writeBronze(
+                "2026-11-27",
+                reeJson(value("23921", "2026-11-27T00:00:00.000+01:00"), value("-1", "2026-11-27T00:05:00.000+01:00")));
+
+        assertInvalid("negative demand");
+
+        assertTrue(!spark.catalog().tableExists(AUDIT) || spark.table(AUDIT).count() == 0);
     }
 
     // ---------------------------------------------------------------- incomplete day
@@ -361,6 +443,28 @@ class BronzeToSilverJobTest {
         assertEquals(0L, silverRowCount());
     }
 
+    @Test
+    void failsOnMissingSeriesAndKeepsPreviousRowsForThatDay() {
+        copyFixture("2026-11-27");
+        BronzeToSilverJob.run(spark, args("2026-11-27"));
+        String forecasted = "{\"type\":\"Forecasted\"";
+        Path target = bronzeFile(bronzeRoot, "2026-11-27");
+        try {
+            String json = Files.readString(target, StandardCharsets.UTF_8);
+            assertTrue(json.contains(forecasted), "fixture should contain the Forecasted series");
+            // Drop the whole Forecasted object (it is followed by the next series), so nothing else is wrong.
+            int start = json.indexOf(forecasted);
+            int end = json.indexOf("{\"type\":", start + 1);
+            Files.writeString(target, json.substring(0, start) + json.substring(end), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+
+        assertInvalid("missing series [forecasted]");
+
+        assertEquals(expectedCounts(288), rowsPerSeries(), "a failed run must not delete the missing series");
+    }
+
     // ---------------------------------------------------------------- helpers
 
     private void assertInvalid(String problem) {
@@ -428,12 +532,21 @@ class BronzeToSilverJobTest {
         return "{\"value\":" + value + ",\"percentage\":0.25,\"datetime\":\"" + datetime + "\"}";
     }
 
-    private static String reeJson(String... values) {
+    /** REE response with the given values in the Real series and one valid value in each other series. */
+    private static String reeJson(String... realValues) {
+        String other = value("23000", "2026-11-27T00:00:00.000+01:00");
         return "{\"data\":{\"type\":\"Demanda nacional en tiempo real\",\"id\":\"dem15\",\"attributes\":"
                 + "{\"title\":\"Demanda nacional en tiempo real\",\"last-update\":\"2026-11-28T02:37:05.000+01:00\"}},"
-                + "\"included\":[{\"type\":\"Real\",\"id\":\"1293\",\"attributes\":{\"title\":\"Real\","
-                + "\"last-update\":\"2026-11-28T02:37:05.000+01:00\",\"values\":["
-                + String.join(",", values) + "]}}]}";
+                + "\"included\":["
+                + series("Real", String.join(",", realValues)) + ","
+                + series("Scheduled", other) + ","
+                + series("Forecasted", other) + ","
+                + series("Total scheduled", other) + "]}";
+    }
+
+    private static String series(String type, String values) {
+        return "{\"type\":\"" + type + "\",\"id\":\"" + type + "\",\"attributes\":{\"title\":\"" + type + "\","
+                + "\"last-update\":\"2026-11-28T02:37:05.000+01:00\",\"values\":[" + values + "]}}";
     }
 
     private static Map<String, Long> expectedCounts(long perSeries) {
@@ -465,6 +578,16 @@ class BronzeToSilverJobTest {
         assertTrue(bounds.getLong(1) < day.endUtc().getEpochSecond(), "last interval is before next midnight");
         assertEquals(day.endUtc().getEpochSecond() - 300, bounds.getLong(1), "last interval is 23:55 local");
         assertEquals(0L, bounds.getLong(2));
+    }
+
+    private static List<Row> auditRows() {
+        return spark.sql("SELECT * FROM " + AUDIT + " ORDER BY loaded_at_utc, snapshot_id")
+                .collectAsList();
+    }
+
+    private static String sha256Hex(Path file) throws Exception {
+        byte[] digest = MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file));
+        return HexFormat.of().formatHex(digest);
     }
 
     private static long silverRowCount() {
