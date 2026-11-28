@@ -1,16 +1,16 @@
 package dev.spainenergy.ingestion.testing;
 
 import dev.spainenergy.domain.SpanishDay;
-import dev.spainenergy.ingestion.application.ReeDataset;
-import dev.spainenergy.ingestion.ports.EnergyDataSource;
 import dev.spainenergy.ingestion.ports.RawResponse;
+import dev.spainenergy.ingestion.ports.ReeDataSource;
+import dev.spainenergy.ingestion.ports.ReeDataset;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
 
 /** Hand-written fake for the REE port: returns queued bodies (last one repeats) or throws a configured failure. */
-public final class FakeEnergyDataSource implements EnergyDataSource {
+public final class FakeReeDataSource implements ReeDataSource {
 
     public record Call(ReeDataset dataset, SpanishDay day) {}
 
@@ -18,14 +18,14 @@ public final class FakeEnergyDataSource implements EnergyDataSource {
     private final List<Call> calls = new ArrayList<>();
     private RuntimeException failure;
 
-    public FakeEnergyDataSource respondingWith(byte[]... responses) {
+    public FakeReeDataSource respondingWith(byte[]... responses) {
         bodies.clear();
         bodies.addAll(List.of(responses));
         failure = null;
         return this;
     }
 
-    public FakeEnergyDataSource failingWith(RuntimeException exception) {
+    public FakeReeDataSource failingWith(RuntimeException exception) {
         failure = exception;
         return this;
     }
@@ -38,7 +38,7 @@ public final class FakeEnergyDataSource implements EnergyDataSource {
         }
         byte[] body = bodies.size() > 1 ? bodies.poll() : bodies.peek();
         if (body == null) {
-            throw new IllegalStateException("FakeEnergyDataSource has no response configured");
+            throw new IllegalStateException("FakeReeDataSource has no response configured");
         }
         return new RawResponse(body);
     }

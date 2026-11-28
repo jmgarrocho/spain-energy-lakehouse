@@ -1,6 +1,7 @@
 package dev.spainenergy.ingestion.application;
 
 import dev.spainenergy.domain.SpanishDay;
+import dev.spainenergy.ingestion.ports.ReeDataset;
 
 /** Builds the bronze object key. Same dataset and day always give the same key, so re-runs overwrite. */
 public final class BronzeKey {

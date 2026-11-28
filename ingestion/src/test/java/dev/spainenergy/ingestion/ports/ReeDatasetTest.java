@@ -1,4 +1,4 @@
-package dev.spainenergy.ingestion.application;
+package dev.spainenergy.ingestion.ports;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 

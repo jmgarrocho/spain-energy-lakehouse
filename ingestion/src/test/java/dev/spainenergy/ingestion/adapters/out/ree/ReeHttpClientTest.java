@@ -8,7 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import dev.spainenergy.domain.SpanishDay;
-import dev.spainenergy.ingestion.application.ReeDataset;
+import dev.spainenergy.ingestion.ports.ReeDataset;
 import dev.spainenergy.ingestion.ports.SourceUnavailableException;
 import java.io.IOException;
 import java.io.OutputStream;

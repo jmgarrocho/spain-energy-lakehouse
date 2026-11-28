@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 import dev.spainenergy.domain.SpanishDay;
+import dev.spainenergy.ingestion.ports.ReeDataset;
 import org.junit.jupiter.api.Test;
 
 class BronzeKeyTest {

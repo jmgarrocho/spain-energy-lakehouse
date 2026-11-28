@@ -1,9 +1,10 @@
 package dev.spainenergy.ingestion.application;
 
 import dev.spainenergy.domain.SpanishDay;
-import dev.spainenergy.ingestion.ports.EnergyDataSource;
 import dev.spainenergy.ingestion.ports.RawResponse;
 import dev.spainenergy.ingestion.ports.RawStore;
+import dev.spainenergy.ingestion.ports.ReeDataSource;
+import dev.spainenergy.ingestion.ports.ReeDataset;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
@@ -13,11 +14,11 @@ import java.util.Optional;
 /** Use case: copy one complete Spanish day of every REE dataset into bronze. */
 public final class IngestReeDay {
 
-    private final EnergyDataSource source;
+    private final ReeDataSource source;
     private final RawStore store;
     private final Clock clock;
 
-    public IngestReeDay(EnergyDataSource source, RawStore store, Clock clock) {
+    public IngestReeDay(ReeDataSource source, RawStore store, Clock clock) {
         this.source = Objects.requireNonNull(source, "source");
         this.store = Objects.requireNonNull(store, "store");
         this.clock = Objects.requireNonNull(clock, "clock");

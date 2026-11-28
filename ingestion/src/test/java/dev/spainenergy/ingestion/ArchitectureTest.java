@@ -1,6 +1,7 @@
 package dev.spainenergy.ingestion;
 
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
+import static com.tngtech.archunit.library.dependencies.SlicesRuleDefinition.slices;
 
 import com.tngtech.archunit.core.importer.ImportOption;
 import com.tngtech.archunit.junit.AnalyzeClasses;
@@ -25,4 +26,8 @@ class ArchitectureTest {
             .should()
             .dependOnClassesThat()
             .resideInAPackage("..adapters..");
+
+    @ArchTest
+    static final ArchRule layersAreFreeOfCycles =
+            slices().matching("dev.spainenergy.ingestion.(*)..").should().beFreeOfCycles();
 }

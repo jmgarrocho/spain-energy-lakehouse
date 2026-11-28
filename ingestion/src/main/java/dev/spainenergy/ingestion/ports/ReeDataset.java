@@ -1,4 +1,4 @@
-package dev.spainenergy.ingestion.application;
+package dev.spainenergy.ingestion.ports;
 
 /** REE REData datasets ingested into bronze. Add a value to ingest one more. */
 public enum ReeDataset {

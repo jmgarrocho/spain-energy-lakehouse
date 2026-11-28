@@ -10,9 +10,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.spainenergy.domain.SpanishDay;
+import dev.spainenergy.ingestion.ports.ReeDataset;
 import dev.spainenergy.ingestion.ports.SourceUnavailableException;
-import dev.spainenergy.ingestion.testing.FakeEnergyDataSource;
-import dev.spainenergy.ingestion.testing.FakeEnergyDataSource.Call;
+import dev.spainenergy.ingestion.testing.FakeReeDataSource;
+import dev.spainenergy.ingestion.testing.FakeReeDataSource.Call;
 import dev.spainenergy.ingestion.testing.InMemoryRawStore;
 import java.time.Clock;
 import java.time.Instant;
@@ -25,7 +26,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 class IngestReeDayTest {
 
-    private final FakeEnergyDataSource source = new FakeEnergyDataSource();
+    private final FakeReeDataSource source = new FakeReeDataSource();
     private final InMemoryRawStore store = new InMemoryRawStore();
     private final IngestReeDay useCase = new IngestReeDay(source, store, JUST_AFTER_MADRID_MIDNIGHT);
 

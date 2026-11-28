@@ -4,7 +4,7 @@ Hexagonal layout, enforced by ArchUnit:
 ```
 dev.spainenergy.ingestion
   application/   use cases (e.g. IngestHourlyDemand); depend on ports only
-  ports/         interfaces (EnergyDataSource, RawStore)
+  ports/         interfaces (ReeDataSource, RawStore) and the types they use (ReeDataset)
   adapters/in/   Lambda handler: parses the event, calls the use case
   adapters/out/  REE/AEMET HTTP clients (java.net.http), S3 writer (AWS SDK v2)
 ```

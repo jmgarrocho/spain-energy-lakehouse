@@ -1,9 +1,9 @@
 package dev.spainenergy.ingestion.adapters.out.ree;
 
 import dev.spainenergy.domain.SpanishDay;
-import dev.spainenergy.ingestion.application.ReeDataset;
-import dev.spainenergy.ingestion.ports.EnergyDataSource;
 import dev.spainenergy.ingestion.ports.RawResponse;
+import dev.spainenergy.ingestion.ports.ReeDataSource;
+import dev.spainenergy.ingestion.ports.ReeDataset;
 import dev.spainenergy.ingestion.ports.SourceUnavailableException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -21,7 +21,7 @@ import java.util.concurrent.TimeoutException;
  * REE REData API client. The API takes local (Spain) times, so a day is always {@code T00:00}–{@code T23:59},
  * which also covers the 23 h and 25 h DST days. Docs: https://www.ree.es/en/datos/apidatos
  */
-public final class ReeHttpClient implements EnergyDataSource {
+public final class ReeHttpClient implements ReeDataSource {
 
     public static final URI DEFAULT_BASE_URI = URI.create("https://apidatos.ree.es/en/datos");
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);

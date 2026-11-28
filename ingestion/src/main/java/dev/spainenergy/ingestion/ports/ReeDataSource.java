@@ -1,10 +1,9 @@
 package dev.spainenergy.ingestion.ports;
 
 import dev.spainenergy.domain.SpanishDay;
-import dev.spainenergy.ingestion.application.ReeDataset;
 
 /** Downloads one day of one dataset. */
-public interface EnergyDataSource {
+public interface ReeDataSource {
 
     /**
      * Returns the full response body.
