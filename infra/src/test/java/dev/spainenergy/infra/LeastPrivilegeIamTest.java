@@ -33,13 +33,11 @@ class LeastPrivilegeIamTest {
 
     private static Template template;
     private static String bucketArn;
-    private static String queueArn;
 
     @BeforeAll
     static void synth() throws IOException {
         template = Template.fromStack(InfraFixtures.synth(tempDir).lakehouse());
         bucketArn = "${" + onlyLogicalId(template, "AWS::S3::Bucket") + ".Arn}";
-        queueArn = "${" + onlyLogicalId(template, "AWS::SQS::Queue") + ".Arn}";
     }
 
     // ---------------------------------------------------------------- ingestion role
@@ -57,13 +55,10 @@ class LeastPrivilegeIamTest {
     }
 
     @Test
-    void ingestionRoleHasNothingBeyondBronzeWriteAndItsDeadLetterQueue() {
-        // The only non-S3 permission tolerated is sending failed async events to the DLQ (criterion 5).
+    void ingestionRoleHasNothingBeyondBronzeWrite() {
+        // Since #9 the Lambda has no DLQ of its own (failures are handled by the state machine), so no sqs:SendMessage.
         for (Grant g : grantsOf(template, roleIdOfFunction(template, ingestionFunctionId(template)))) {
-            boolean bronzePut = g.action().equals("s3:PutObject");
-            boolean dlqSend =
-                    g.action().equals("sqs:SendMessage") && g.resource().equals(queueArn);
-            assertTrue(bronzePut || dlqSend, "unexpected ingestion permission: " + g);
+            assertEquals("s3:PutObject", g.action(), "unexpected ingestion permission: " + g);
         }
     }
 

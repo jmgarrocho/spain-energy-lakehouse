@@ -31,16 +31,16 @@ import software.amazon.awscdk.services.scheduler.CronOptionsWithTimezone;
 import software.amazon.awscdk.services.scheduler.Schedule;
 import software.amazon.awscdk.services.scheduler.ScheduleExpression;
 import software.amazon.awscdk.services.scheduler.ScheduleTargetInput;
-import software.amazon.awscdk.services.scheduler.targets.LambdaInvoke;
 import software.amazon.awscdk.services.scheduler.targets.ScheduleTargetBaseProps;
+import software.amazon.awscdk.services.scheduler.targets.StepFunctionsStartExecution;
 import software.amazon.awscdk.services.sns.Topic;
 import software.amazon.awscdk.services.sns.subscriptions.EmailSubscription;
 import software.amazon.awscdk.services.sqs.Queue;
 import software.constructs.Construct;
 
 /**
- * The lake: one S3 bucket ({@code bronze/}, {@code silver/}, {@code gold/}), the Glue databases, the daily REE
- * ingestion Lambda, the Spark job role and the failure path (SQS dead-letter queue, alarm, SNS email).
+ * The lake: one S3 bucket ({@code bronze/}, {@code silver/}, {@code gold/}), the Glue databases, the REE ingestion
+ * Lambda, the daily pipeline (Step Functions), the Spark job role and the failure path (SQS dead-letter queue, alarm, SNS email).
  * Cost rules from CLAUDE.md: no VPC, 7-day log retention, no Glue jobs.
  */
 public final class LakehouseStack extends Stack {
@@ -59,6 +59,7 @@ public final class LakehouseStack extends Stack {
     private final Role sparkJobRole;
     private final Queue failures;
     private final Topic alerts;
+    private final DailyPipeline pipeline;
 
     public LakehouseStack(Construct scope, String id, StackProps props, String alertEmail, Path ingestionJar) {
         super(scope, id, props);
@@ -99,11 +100,11 @@ public final class LakehouseStack extends Stack {
         alerts.addSubscription(new EmailSubscription(alertEmail));
         // Messages sent, not visible: an alarm on visible messages stays in ALARM while one failure sits in the
         // queue, and CloudWatch only notifies on state changes, so later failures would send no email (decided
-        // in #5). Lambda and Scheduler send to the queue directly, so NumberOfMessagesSent counts them
-        // (unverified for the Scheduler DLQ).
+        // in #5). Scheduler and the pipeline's EventBridge rule send to the queue directly, so NumberOfMessagesSent
+        // counts them (unverified for both).
         // https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-available-cloudwatch-metrics.html
         Alarm alarm = Alarm.Builder.create(this, "FailureAlarm")
-                .alarmDescription("A scheduled ingestion failed: read the messages in the failure queue")
+                .alarmDescription("The daily pipeline failed: read the messages in the failure queue")
                 .metric(failures.metricNumberOfMessagesSent(MetricOptions.builder()
                         .period(Duration.minutes(5))
                         .statistic("Sum")
@@ -130,9 +131,9 @@ public final class LakehouseStack extends Stack {
                 .timeout(INGESTION_TIMEOUT)
                 .environment(Map.of("BUCKET_NAME", bucket.getBucketName()))
                 .logGroup(ingestionLogs)
-                // Async invocations (the schedule) are retried twice, then land in the failure queue.
-                .retryAttempts(2)
-                .deadLetterQueue(failures)
+                // Invoked synchronously by the state machine, which owns retries and failure alerts (#9). Async
+                // retries explicitly off: Lambda's default (2) would retry a stray async call outside the pipeline.
+                .retryAttempts(0)
                 .build();
         ingestion.addToRolePolicy(PolicyStatement.Builder.create()
                 .sid("WriteBronze")
@@ -140,21 +141,22 @@ public final class LakehouseStack extends Stack {
                 .resources(List.of(bucket.arnForObjects("bronze/*")))
                 .build());
 
+        pipeline = new DailyPipeline(this, "DailyPipeline", ingestion, failures);
+
         // EventBridge Scheduler evaluates the cron in Europe/Madrid, so 06:00 stays 06:00 local on DST days.
-        // It invokes Lambda asynchronously: function errors go through the Lambda retries and dead-letter queue;
-        // events it cannot deliver go from the schedule to the same queue.
-        // https://docs.aws.amazon.com/lambda/latest/dg/with-eventbridge-scheduler.html
+        // It only starts the execution: failures inside it reach the queue through the pipeline's EventBridge rule;
+        // executions the schedule cannot start go from the schedule to the same queue.
         Schedule.Builder.create(this, "DailyIngestion")
-                .description("Ingest yesterday (Spain) every day at 06:00 Europe/Madrid")
+                .description("Run the daily pipeline for yesterday (Spain) every day at 06:00 Europe/Madrid")
                 .schedule(ScheduleExpression.cron(CronOptionsWithTimezone.builder()
                         .minute("0")
                         .hour("6")
                         .timeZone(TimeZone.EUROPE_MADRID)
                         .build()))
-                .target(new LambdaInvoke(
-                        ingestion,
+                .target(new StepFunctionsStartExecution(
+                        pipeline.stateMachine(),
                         ScheduleTargetBaseProps.builder()
-                                // Empty event: the Lambda defaults to yesterday in Spain.
+                                // Empty input: the pipeline defaults to yesterday in Spain, no transform.
                                 .input(ScheduleTargetInput.fromObject(Map.of()))
                                 .retryAttempts(2)
                                 .maxEventAge(Duration.hours(1))
@@ -220,6 +222,10 @@ public final class LakehouseStack extends Stack {
 
     public Role sparkJobRole() {
         return sparkJobRole;
+    }
+
+    public DailyPipeline pipeline() {
+        return pipeline;
     }
 
     public Queue failures() {

@@ -1,12 +1,10 @@
 package dev.spainenergy.infra;
 
 import static dev.spainenergy.infra.InfraFixtures.ALERT_EMAIL;
-import static dev.spainenergy.infra.InfraFixtures.ingestionFunctionId;
 import static dev.spainenergy.infra.InfraFixtures.onlyLogicalId;
 import static dev.spainenergy.infra.InfraFixtures.props;
 import static dev.spainenergy.infra.InfraFixtures.render;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -18,7 +16,10 @@ import org.junit.jupiter.api.io.TempDir;
 import software.amazon.awscdk.assertions.Match;
 import software.amazon.awscdk.assertions.Template;
 
-/** Criterion 5: failures reach a human. */
+/**
+ * Criterion 5 of #5: failures reach a human. Failed executions of the DailyPipeline (#9) reach the same queue, see
+ * PipelineFailureAlertingTest; the Lambda no longer has a DLQ of its own (DailyPipelineTest).
+ */
 class FailureAlertingTest {
 
     @TempDir
@@ -36,28 +37,6 @@ class FailureAlertingTest {
     @Test
     void hasExactlyOneDeadLetterQueue() {
         template.resourceCountIs("AWS::SQS::Queue", 1);
-    }
-
-    @Test
-    void failedAsyncLambdaInvocationsGoToTheDeadLetterQueue() {
-        String fnId = ingestionFunctionId(template);
-        String queueArn = "${" + queueId + ".Arn}";
-
-        // Either the function's DeadLetterConfig or an EventInvokeConfig on-failure destination is fine.
-        Object dlq =
-                props(template.findResources("AWS::Lambda::Function").get(fnId)).get("DeadLetterConfig");
-        boolean viaDeadLetterConfig = dlq instanceof Map<?, ?> d && queueArn.equals(render(d.get("TargetArn")));
-
-        boolean viaOnFailureDestination = template.findResources("AWS::Lambda::EventInvokeConfig").values().stream()
-                .map(InfraFixtures::props)
-                .filter(p -> ("${" + fnId + "}").equals(render(p.get("FunctionName"))))
-                .map(p -> (Map<?, ?>) p.get("DestinationConfig"))
-                .filter(dc -> dc != null && dc.get("OnFailure") instanceof Map<?, ?>)
-                .anyMatch(dc -> queueArn.equals(render(((Map<?, ?>) dc.get("OnFailure")).get("Destination"))));
-
-        assertTrue(
-                viaDeadLetterConfig || viaOnFailureDestination,
-                "failed async invocations of the ingestion Lambda must go to " + queueArn);
     }
 
     @Test

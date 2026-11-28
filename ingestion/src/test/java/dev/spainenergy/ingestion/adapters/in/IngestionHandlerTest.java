@@ -103,6 +103,30 @@ class IngestionHandlerTest {
         assertEquals(0, store.putCount());
     }
 
+    // Contract with the Step Functions pipeline (#9)
+
+    @Test
+    void nullDateMeansMadridYesterday() {
+        // The pipeline passes {"date": null} when its input has no dates.
+        source.respondingWith(reeBody("pipeline-default"));
+
+        Map<String, Object> result = handler.handleRequest(event(null), null);
+
+        assertEquals("2026-11-27", result.get("date"));
+    }
+
+    @Test
+    void sourceUnavailableIsThrownUnwrappedSoThePipelineCanRetryIt() {
+        // Step Functions retries on the error name, the class of the top-level exception.
+        source.failingWith(new SourceUnavailableException("demand-real-time 2026-11-27 status 503"));
+
+        assertThrows(SourceUnavailableException.class, () -> handler.handleRequest(event("2026-11-27"), null));
+        assertEquals(
+                "dev.spainenergy.ingestion.ports.SourceUnavailableException",
+                SourceUnavailableException.class.getName(),
+                "The pipeline retries this name: update DailyPipeline.SLOW_RETRY_ERRORS if the class moves");
+    }
+
     // Criterion 5
 
     @Test
