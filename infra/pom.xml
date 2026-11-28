@@ -11,4 +11,34 @@
     <artifactId>infra</artifactId>
     <description>AWS CDK app (Java) that defines all infrastructure.</description>
 
+    <dependencies>
+        <dependency>
+            <groupId>software.amazon.awscdk</groupId>
+            <artifactId>aws-cdk-lib</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>software.constructs</groupId>
+            <artifactId>constructs</artifactId>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <!-- `cdk synth` / `cdk deploy` run the app through this plugin (see cdk.json). -->
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>exec-maven-plugin</artifactId>
+                <configuration>
+                    <mainClass>dev.spainenergy.infra.LakehouseApp</mainClass>
+                    <!-- The app derives the ingestion jar name from it (decided in #5). -->
+                    <systemProperties>
+                        <systemProperty>
+                            <key>lakehouse.version</key>
+                            <value>${project.version}</value>
+                        </systemProperty>
+                    </systemProperties>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
 </project>
