@@ -1,6 +1,6 @@
 ---
 name: new-story
-description: Refine a backlog issue into a full story (criteria, approach, risks), get the human's approval and estimate, then build it end to end up to an open PR. Usage: /new-story <issue-number>
+description: Refine a backlog issue into a full story (criteria, approach, risks), estimate it with the estimator subagent, get the human's approval, then build it end to end up to an open PR. Usage: /new-story <issue-number>
 argument-hint: <issue-number>
 disable-model-invocation: true
 ---
@@ -32,15 +32,18 @@ Classes/ports/adapters or job steps; key decisions (propose an ADR if one is nee
 Mark anything you could not verify as "(unverified)".
 ```
 
-Then ask: **"Estimate without AI? (plan reference: X h)"**. The estimate must come from the human and
-must be given before any code exists. Iterate on the draft until the human approves. **Do not continue
-without explicit approval and an estimate.**
+Then spawn the `estimator` subagent with the draft and the module name, and show its task breakdown
+under the draft as `## Estimate without AI (senior data engineer)`. The estimate must exist before any
+code does. Ask: **"Approve the story and the estimate? (adjust either if needed)"**. Iterate until the
+human approves both; if they change the hours, use their number. **Do not continue without explicit approval.**
 
 ## 3. Start the story
-1. `gh issue edit $ARGUMENTS --body-file <draft>` (keep the `Component` and `Reference estimate` lines).
+1. `gh issue edit $ARGUMENTS --body-file <draft>` (keep the `Component` and `Reference estimate` lines;
+   include the estimate breakdown so the baseline is traceable).
 2. `git switch main && git pull && git switch -c <type>/$ARGUMENTS-<short-slug>`
    (`feat` for features, `chore` for tooling, `docs` for docs only).
-3. Add the story's row to `AI-LOG.md`: estimate = the human's number, real = `_in progress_`.
+3. Add the story's row to `AI-LOG.md`: estimate = the approved total (append ³ if the human adjusted it),
+   real = `_in progress_`.
 
 ## 4. Build (autonomous)
 1. Spawn the `test-writer` subagent with **only** the acceptance criteria and the module name.

@@ -42,7 +42,7 @@ Athena queries gold. Failures -> SQS DLQ -> SNS email. Infra: AWS CDK (Java).
 
 ## Workflow
 Stories run through `/new-story <issue>` (see `docs/AI-WORKFLOW.md`). Two human checkpoints only:
-approving the story with the human's estimate, and merging the PR. Never merge, never push to `main`,
+approving the story and its estimate (made by the `estimator` subagent), and merging the PR. Never merge, never push to `main`,
 never add `Co-Authored-By` or any AI attribution to commits or PRs. Backlog context: `docs/BACKLOG.md`.
 
 ## Working rules for the AI

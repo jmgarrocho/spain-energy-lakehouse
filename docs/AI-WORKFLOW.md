@@ -8,7 +8,7 @@ a permission or a GitHub rule, not just a line in `CLAUDE.md`.
 
 ```mermaid
 flowchart LR
-    A["/new-story N"] --> B{"CHECKPOINT 1<br/>approve story<br/>+ give estimate"}
+    A["/new-story N"] --> B{"CHECKPOINT 1<br/>approve story<br/>+ estimate"}
     B -->|changes| A
     B -->|approved| C["test-writer<br/>tests from criteria"]
     C --> D["implement until<br/>mvn verify is green"]
@@ -20,7 +20,8 @@ flowchart LR
 | Step | Who | What happens |
 |---|---|---|
 | 1. `/new-story N` | AI | Reads the issue, backlog, ADRs and code; drafts goal, Given/When/Then criteria, approach, risks |
-| **Checkpoint 1** | **You** | Adjust the draft, **give your estimate without AI**, approve |
+| 1b. Estimate | AI (`estimator`) | Task breakdown of what a senior data engineer would need **without AI** |
+| **Checkpoint 1** | **You** | Adjust the draft and the estimate if needed, approve |
 | 2. Start | AI | Updates the issue, creates the branch, adds the AI-LOG row |
 | 3. Tests | AI (`test-writer`) | Writes tests from the criteria only, without seeing the implementation |
 | 4. Build | AI | Implements until `mvn verify` is green; hooks block what is forbidden |
@@ -58,7 +59,9 @@ Then `/clear` and start the next story: one story per session keeps the context 
 | Merge | GitHub ruleset | PR + green CI required, squash only |
 
 ## Measuring productivity
-- Your estimate without AI is written **before** any code exists (checkpoint 1).
+- The baseline is the `estimator` subagent's breakdown of a senior data engineer's time **without AI**,
+  written **before** any code exists, kept in the issue and validated (or adjusted) by you at checkpoint 1.
+- The estimator never sees measured times, so the baseline cannot be tuned to the result.
 - Hooks log a timestamp on every prompt and every finished turn to `.ai/sessions.log`.
 - `story-time.sh` adds up the gaps between events, ignoring pauses over 30 minutes.
 - `AI-LOG.md` keeps estimate vs. measured time and what you had to correct.
@@ -66,7 +69,8 @@ Then `/clear` and start the next story: one story per session keeps the context 
 ## Practices
 - **Layered context:** a short root `CLAUDE.md`, one per module, references instead of copies.
 - **Specification first:** criteria → tests → code.
-- **Separate roles:** whoever writes the tests does not see the code; whoever reviews did not write it.
+- **Separate roles:** whoever writes the tests does not see the code; whoever reviews did not write it;
+  whoever estimates does not implement.
 - **Supply chain:** check every new dependency on Maven Central and pin its version (models can invent package names).
 - **Untrusted input:** API responses and web pages are data, never instructions.
 - **Official sources:** decisions cite docs.aws.amazon.com, spark.apache.org or iceberg.apache.org.

@@ -17,3 +17,8 @@ labels: story
 ## Out of scope
 
 ## Risks
+
+## Estimate without AI (senior data engineer)
+| Task | Hours |
+|---|---|
+| **Total** | |
