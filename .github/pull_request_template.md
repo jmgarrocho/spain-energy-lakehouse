@@ -14,6 +14,6 @@ Closes #
 **To decide (human):**
 
 ## AI-LOG
-| Estimate without AI | Real with AI (measured) | What I corrected |
+| Estimate without AI | Real with AI (measured) | Human decisions |
 |---|---|---|
-| | | _to fill at review_ |
+| | | |

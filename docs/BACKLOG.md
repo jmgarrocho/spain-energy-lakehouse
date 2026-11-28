@@ -2,7 +2,7 @@
 
 Source of context for `/new-story`. Each row is a GitHub issue; criteria are written just in time with
 `/new-story <issue>`. Reference estimates (hours without AI) come from the project plan; the estimate
-logged in `AI-LOG.md` is the human's, given before each story starts.
+logged in `AI-LOG.md` is the `estimator` subagent's breakdown, approved by the human before each story starts.
 
 | Issue | Story | Module | Release | Ref. estimate | Depends on |
 |---|---|---|---|---|---|
