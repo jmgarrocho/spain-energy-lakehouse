@@ -26,8 +26,8 @@ flowchart LR
 | 3. Tests | AI (`test-writer`) | Writes tests from the criteria only, without seeing the implementation |
 | 4. Build | AI | Implements until `mvn verify` is green; hooks block what is forbidden |
 | 5. Review | AI (`reviewer`, `data-modeler`) | Fresh-context review; clear defects are fixed, debatable ones go to the PR |
-| 6. PR | AI | Measured time into AI-LOG, commit, push, PR with `Closes #N` |
-| **Checkpoint 2** | **You** | Review the diff, decide the open findings, fill "What I corrected", squash merge |
+| 6. PR | AI | Measured time and your decisions into AI-LOG, commit, push, PR with `Closes #N` |
+| **Checkpoint 2** | **You** | Review the diff, decide the open findings (the AI logs them), squash merge |
 
 Then `/clear` and start the next story: one story per session keeps the context clean.
 
@@ -64,7 +64,9 @@ Then `/clear` and start the next story: one story per session keeps the context 
 - The estimator never sees measured times, so the baseline cannot be tuned to the result.
 - Hooks log a timestamp on every prompt and every finished turn to `.ai/sessions.log`.
 - `story-time.sh` adds up the gaps between events, ignoring pauses over 30 minutes.
-- `AI-LOG.md` keeps estimate vs. measured time and what you had to correct.
+- `AI-LOG.md` keeps estimate vs. measured time and your **human decisions**: what you changed at
+  checkpoint 1, corrections during the build and choices on open questions. The AI fills it from the
+  session; you only edit it if it is wrong. "None: approved as drafted" is a valid entry.
 
 ## Practices
 - **Layered context:** a short root `CLAUDE.md`, one per module, references instead of copies.
