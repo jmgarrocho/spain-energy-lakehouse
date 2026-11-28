@@ -12,11 +12,57 @@
     <description>Spark (Java API) jobs: bronze to silver to gold on Iceberg.</description>
     <properties>
         <maven.compiler.release>17</maven.compiler.release>
+        <spark.test.jvm.options>-XX:+IgnoreUnrecognizedVMOptions
+            --add-opens=java.base/java.lang=ALL-UNNAMED
+            --add-opens=java.base/java.lang.invoke=ALL-UNNAMED
+            --add-opens=java.base/java.lang.reflect=ALL-UNNAMED
+            --add-opens=java.base/java.io=ALL-UNNAMED
+            --add-opens=java.base/java.net=ALL-UNNAMED
+            --add-opens=java.base/java.nio=ALL-UNNAMED
+            --add-opens=java.base/java.util=ALL-UNNAMED
+            --add-opens=java.base/java.util.concurrent=ALL-UNNAMED
+            --add-opens=java.base/java.util.concurrent.atomic=ALL-UNNAMED
+            --add-opens=java.base/jdk.internal.ref=ALL-UNNAMED
+            --add-opens=java.base/sun.nio.ch=ALL-UNNAMED
+            --add-opens=java.base/sun.nio.cs=ALL-UNNAMED
+            --add-opens=java.base/sun.security.action=ALL-UNNAMED
+            --add-opens=java.base/sun.util.calendar=ALL-UNNAMED
+            -Djdk.reflect.useDirectMethodHandle=false
+            -Dio.netty.tryReflectionSetAccessible=true</spark.test.jvm.options>
     </properties>
     <dependencies>
         <dependency>
             <groupId>dev.spainenergy</groupId>
             <artifactId>domain</artifactId>
         </dependency>
+        <!-- Provided by the cluster (EMR Serverless) at runtime; on the test classpath locally. -->
+        <dependency>
+            <groupId>org.apache.spark</groupId>
+            <artifactId>spark-sql_${scala.binary.version}</artifactId>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.iceberg</groupId>
+            <artifactId>iceberg-spark-runtime-3.5_${scala.binary.version}</artifactId>
+        </dependency>
+        <!-- Glue catalog and S3FileIO, only needed when the job runs with catalog=glue. -->
+        <dependency>
+            <groupId>org.apache.iceberg</groupId>
+            <artifactId>iceberg-aws-bundle</artifactId>
+            <scope>runtime</scope>
+        </dependency>
     </dependencies>
+    <build>
+        <plugins>
+            <!-- Spark 3.5 needs these JDK internals opened on Java 17+; it adds them itself only through
+                 spark-submit (JavaModuleOptions), so tests in a plain JVM need them too. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <argLine>${spark.test.jvm.options}</argLine>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
 </project>
