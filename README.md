@@ -41,7 +41,7 @@ mvn -B verify
 ```
 
 ## How it is built
-AI-assisted, with two human checkpoints per story and deterministic guardrails:
+AI-assisted, with three human checkpoints per story and deterministic guardrails:
 [docs/AI-WORKFLOW.md](docs/AI-WORKFLOW.md). Backlog: [docs/BACKLOG.md](docs/BACKLOG.md) ·
 board: [GitHub Project](https://github.com/users/jmgarrocho/projects/7).
 

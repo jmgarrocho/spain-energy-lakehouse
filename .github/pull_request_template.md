@@ -11,7 +11,8 @@ Closes #
 
 ## Review
 **Fixed automatically:**
-**To decide (human):**
+**Decided (human, checkpoint 2):**
+<!-- One line per point: decision, and how it was applied (or where it was deferred) -->
 
 ## AI-LOG
 | Estimate without AI | Real with AI (measured) | Human decisions |

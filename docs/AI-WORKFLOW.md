@@ -4,7 +4,7 @@ How this project is built with Claude Code. One rule drives the setup:
 **instructions guide the AI, deterministic controls enforce.** Anything critical is a hook, a test,
 a permission or a GitHub rule, not just a line in `CLAUDE.md`.
 
-## The flow: two human checkpoints
+## The flow: three human checkpoints
 
 ```mermaid
 flowchart LR
@@ -13,8 +13,10 @@ flowchart LR
     B -->|approved| C["test-writer<br/>tests from criteria"]
     C --> D["implement until<br/>mvn verify is green"]
     D --> E["reviewer + data-modeler<br/>fresh-context review"]
-    E --> F["fix clear defects<br/>AI-LOG + PR"]
-    F --> G{"CHECKPOINT 2<br/>review PR<br/>squash merge"}
+    E --> F["fix clear defects"]
+    F --> G{"CHECKPOINT 2<br/>decide open points<br/>one by one"}
+    G --> H["AI-LOG + PR"]
+    H --> I{"CHECKPOINT 3<br/>review PR<br/>squash merge"}
 ```
 
 | Step | Who | What happens |
@@ -25,9 +27,10 @@ flowchart LR
 | 2. Start | AI | Updates the issue, creates the branch, adds the AI-LOG row |
 | 3. Tests | AI (`test-writer`) | Writes tests from the criteria only, without seeing the implementation |
 | 4. Build | AI | Implements until `mvn verify` is green; hooks block what is forbidden |
-| 5. Review | AI (`reviewer`, `data-modeler`) | Fresh-context review; clear defects are fixed, debatable ones go to the PR |
-| 6. PR | AI | Measured time and your decisions into AI-LOG, commit, push, PR with `Closes #N` |
-| **Checkpoint 2** | **You** | Review the diff, decide the open findings (the AI logs them), squash merge |
+| 5. Review | AI (`reviewer`, `data-modeler`) | Fresh-context review; clear defects are fixed, debatable ones are kept for checkpoint 2 |
+| **Checkpoint 2** | **You** | The AI lists the open points, then asks them one at a time with options and a recommendation; you decide each one (or defer it), the AI applies it and keeps the build green |
+| 6. PR | AI | Measured time and every decision into AI-LOG, commit, push, PR with `Closes #N` |
+| **Checkpoint 3** | **You** | Review the diff, squash merge |
 
 Then `/clear` and start the next story: one story per session keeps the context clean.
 
@@ -65,7 +68,7 @@ Then `/clear` and start the next story: one story per session keeps the context 
 - Hooks log a timestamp on every prompt and every finished turn to `.ai/sessions.log`.
 - `story-time.sh` adds up the gaps between events, ignoring pauses over 30 minutes.
 - `AI-LOG.md` keeps estimate vs. measured time and your **human decisions**: what you changed at
-  checkpoint 1, corrections during the build and choices on open questions. The AI fills it from the
+  checkpoint 1, corrections during the build and each review point decided at checkpoint 2, one by one. The AI fills it from the
   session; you only edit it if it is wrong. "None: approved as drafted" is a valid entry.
 
 ## Practices
