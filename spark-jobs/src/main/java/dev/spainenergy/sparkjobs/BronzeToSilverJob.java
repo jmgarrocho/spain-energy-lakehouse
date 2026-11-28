@@ -63,8 +63,7 @@ public final class BronzeToSilverJob {
                             "silver.ree_demand",
                             day,
                             loadedAt,
-                            path,
-                            sha256,
+                            new LoadAudit.BronzeFile(path, sha256),
                             silver.count(),
                             LoadAudit.latestSnapshotId(spark, SilverDemandWriter.TABLE)));
         } finally {
