@@ -35,13 +35,14 @@ National electricity demand from REE (`demanda/demanda-tiempo-real`), written by
 - Assumption: bronze for the day does not change while the job runs (Step Functions runs ingestion first, never
   concurrently). The validated rows are cached, not checkpointed, so if Spark loses them it re-reads bronze; a
   manual re-run overlapping an ingestion of the same day could write rows that were not validated.
-- Hourly aggregation belongs to gold (#7). Its hourly key must be UTC-based: `(local_date, local_hour)` is not
+- Hourly aggregation is in gold ([gold.md](gold.md)), keyed on the UTC hour: `(local_date, local_hour)` is not
   unique on the October DST day.
 
 ## `silver.load_audit`
 
-Load control table: one row per successful load of a day, append-only, written by every silver job after its
-commit. Lineage belongs to the load, not to each row (all rows of a day come from one bronze file and one run),
+Load control table: one row per successful load of a day, append-only, written by every job (silver and gold)
+after its commit. It stays in the `silver` namespace to avoid a third Glue database: it is the lake's load log, not a
+silver dataset. Lineage belongs to the load, not to each row (all rows of a day come from one bronze file and one run),
 so it is kept here instead of being repeated in every silver row. It also keeps the history of every load, which
 columns overwritten by `MERGE` could not, and survives Iceberg snapshot expiration.
 
@@ -52,10 +53,15 @@ columns overwritten by `MERGE` could not, and survives Iceberg snapshot expirati
 | `table_name` | string | Loaded table, e.g. `silver.ree_demand` |
 | `local_date` | date | Loaded day in Europe/Madrid; joins to the table's `local_date` |
 | `loaded_at_utc` | timestamp | Job start time, UTC |
-| `bronze_path` | string | Bronze file read |
-| `bronze_sha256` | string | SHA-256 of the bytes read. Bronze keys are overwritten on re-ingestion, so the path alone does not identify the version; the hash does |
+| `bronze_path` | string | Bronze file read; null when the load read an Iceberg table |
+| `bronze_sha256` | string | SHA-256 of the bytes read. Bronze keys are overwritten on re-ingestion, so the path alone does not identify the version; the hash does. Null when the load read an Iceberg table |
+| `source_table` | string | Iceberg table read, e.g. `silver.ree_demand` for gold loads; null for bronze loads |
+| `source_snapshot_id` | bigint | Snapshot of `source_table` read (pinned with `VERSION AS OF`); null for bronze loads |
 | `rows_written` | bigint | Rows of that day in the table after the load |
 | `snapshot_id` | bigint | Iceberg snapshot created by the load (time travel: `VERSION AS OF`) |
+
+Each row has either the bronze columns or the source columns. Joining `source_snapshot_id` to the `snapshot_id` of
+the source table's audit rows walks the lineage back to bronze (see [gold.md](gold.md#lineage)).
 
 The latest load of a day is the row with the greatest `loaded_at_utc` for that `table_name` and `local_date`.
 Iceberg has no multi-table transactions: if the audit append fails after the silver commit, the day is in silver
