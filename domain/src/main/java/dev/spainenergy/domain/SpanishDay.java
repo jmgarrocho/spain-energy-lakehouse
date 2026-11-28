@@ -7,6 +7,7 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
 import java.util.Objects;
+import java.util.regex.Pattern;
 
 /**
  * A calendar day in peninsular Spain (Europe/Madrid). REE publishes data by local day, so this is the unit
@@ -17,6 +18,8 @@ public record SpanishDay(LocalDate date) implements Comparable<SpanishDay> {
 
     public static final ZoneId ZONE = ZoneId.of("Europe/Madrid");
 
+    private static final Pattern STRICT_ISO_DATE = Pattern.compile("\\d{4}-\\d{2}-\\d{2}");
+
     public SpanishDay {
         Objects.requireNonNull(date, "date");
     }
@@ -25,10 +28,16 @@ public record SpanishDay(LocalDate date) implements Comparable<SpanishDay> {
         return new SpanishDay(date);
     }
 
-    /** Parses an ISO date ({@code YYYY-MM-DD}). */
+    /**
+     * Parses a date written exactly as {@code YYYY-MM-DD}. Stricter than {@link LocalDate#parse}, which also
+     * accepts signed and 5+ digit years such as {@code -0001-01-01} or {@code +10000-01-01}.
+     */
     public static SpanishDay parse(String text) {
         if (text == null) {
             throw new IllegalArgumentException("Date is required, expected YYYY-MM-DD");
+        }
+        if (!STRICT_ISO_DATE.matcher(text).matches()) {
+            throw new IllegalArgumentException("Invalid date '" + text + "', expected YYYY-MM-DD");
         }
         try {
             return new SpanishDay(LocalDate.parse(text));

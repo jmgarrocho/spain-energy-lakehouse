@@ -35,7 +35,18 @@ class SpanishDayTest {
 
     @ParameterizedTest
     @ValueSource(
-            strings = {"", "2026/11/27", "27-11-2026", "2026-11-27T00:00", "2026-13-01", "2026-02-30", "yesterday"})
+            strings = {
+                "",
+                "2026/11/27",
+                "27-11-2026",
+                "2026-11-27T00:00",
+                "2026-13-01",
+                "2026-02-30",
+                "yesterday",
+                "-0001-01-01",
+                "+10000-01-01",
+                "+2026-11-27"
+            })
     void rejectsDateNotInYyyyMmDdFormat(String raw) {
         assertThrows(IllegalArgumentException.class, () -> SpanishDay.parse(raw));
     }

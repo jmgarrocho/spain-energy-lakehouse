@@ -157,7 +157,18 @@ class IngestReeDayTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"", " ", "2026/11/27", "27-11-2026", "2026-11-27T00:00", "2026-02-30", "tomorrow"})
+    @ValueSource(
+            strings = {
+                "",
+                " ",
+                "2026/11/27",
+                "27-11-2026",
+                "2026-11-27T00:00",
+                "2026-02-30",
+                "tomorrow",
+                "-0001-01-01",
+                "+2026-11-27"
+            })
     void rejectsMalformedDateWithoutCallingPorts(String raw) {
         assertRejectedWithoutSideEffects(raw);
     }
