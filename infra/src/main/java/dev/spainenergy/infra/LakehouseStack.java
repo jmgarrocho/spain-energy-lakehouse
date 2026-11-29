@@ -40,7 +40,7 @@ import software.constructs.Construct;
 
 /**
  * The lake: one S3 bucket ({@code bronze/}, {@code silver/}, {@code gold/}), the Glue databases, the REE ingestion
- * Lambda, the daily pipeline (Step Functions), the Spark job role and the failure path (SQS dead-letter queue, alarm, SNS email).
+ * Lambda, the daily pipeline (Step Functions), the Spark jobs (EMR Serverless application, jar, role) and the failure path (SQS dead-letter queue, alarm, SNS email).
  * Cost rules from CLAUDE.md: no VPC, 7-day log retention, no Glue jobs.
  */
 public final class LakehouseStack extends Stack {
@@ -57,11 +57,13 @@ public final class LakehouseStack extends Stack {
     private final Bucket bucket;
     private final Function ingestion;
     private final Role sparkJobRole;
+    private final SparkJobs sparkJobs;
     private final Queue failures;
     private final Topic alerts;
     private final DailyPipeline pipeline;
 
-    public LakehouseStack(Construct scope, String id, StackProps props, String alertEmail, Path ingestionJar) {
+    public LakehouseStack(
+            Construct scope, String id, StackProps props, String alertEmail, Path ingestionJar, Path sparkJobsJar) {
         super(scope, id, props);
 
         // Retained on stack deletion: losing bronze would lose history the API may not serve again.
@@ -141,7 +143,9 @@ public final class LakehouseStack extends Stack {
                 .resources(List.of(bucket.arnForObjects("bronze/*")))
                 .build());
 
-        pipeline = new DailyPipeline(this, "DailyPipeline", ingestion, failures);
+        sparkJobRole = createSparkJobRole();
+        sparkJobs = new SparkJobs(this, "SparkJobs", sparkJobsJar, sparkJobRole);
+        pipeline = new DailyPipeline(this, "DailyPipeline", ingestion, failures, sparkJobs, bucket);
 
         // EventBridge Scheduler evaluates the cron in Europe/Madrid, so 06:00 stays 06:00 local on DST days.
         // It only starts the execution: failures inside it reach the queue through the pipeline's EventBridge rule;
@@ -163,13 +167,12 @@ public final class LakehouseStack extends Stack {
                                 .deadLetterQueue(failures)
                                 .build()))
                 .build();
-
-        sparkJobRole = createSparkJobRole();
     }
 
     /**
-     * Role for the Spark jobs on EMR Serverless (the application itself comes in #10): read bronze, read and write
-     * silver and gold, Glue table actions on the two databases only. No database create or delete.
+     * Role for the Spark jobs on EMR Serverless ({@link SparkJobs}): read bronze, read and write silver and gold, Glue
+     * table actions on the two databases only. No database create or delete. Reading the jar is added by {@link
+     * SparkJobs}.
      */
     private Role createSparkJobRole() {
         Role role = Role.Builder.create(this, "SparkJobRole")
@@ -222,6 +225,10 @@ public final class LakehouseStack extends Stack {
 
     public Role sparkJobRole() {
         return sparkJobRole;
+    }
+
+    public SparkJobs sparkJobs() {
+        return sparkJobs;
     }
 
     public DailyPipeline pipeline() {

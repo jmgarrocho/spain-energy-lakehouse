@@ -12,7 +12,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import dev.spainenergy.infra.InfraFixtures.Grant;
 import java.io.IOException;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -31,12 +30,14 @@ class LeastPrivilegeIamTest {
     @TempDir
     static Path tempDir;
 
+    private static LakehouseStack stack;
     private static Template template;
     private static String bucketArn;
 
     @BeforeAll
     static void synth() throws IOException {
-        template = Template.fromStack(InfraFixtures.synth(tempDir).lakehouse());
+        stack = InfraFixtures.synth(tempDir).lakehouse();
+        template = Template.fromStack(stack);
         bucketArn = "${" + onlyLogicalId(template, "AWS::S3::Bucket") + ".Arn}";
     }
 
@@ -84,14 +85,7 @@ class LeastPrivilegeIamTest {
     // ---------------------------------------------------------------- Spark job role
 
     private static String sparkRoleId() {
-        List<String> ids = new ArrayList<>();
-        template.findResources("AWS::IAM::Role").forEach((id, role) -> {
-            if (String.valueOf(props(role).get("AssumeRolePolicyDocument")).contains("emr-serverless.amazonaws.com")) {
-                ids.add(id);
-            }
-        });
-        assertEquals(1, ids.size(), "expected exactly one role trusted by EMR Serverless, found " + ids);
-        return ids.get(0);
+        return InfraFixtures.sparkRoleId(template);
     }
 
     private static boolean allowsOn(List<Grant> grants, String action, String resource) {
@@ -129,10 +123,15 @@ class LeastPrivilegeIamTest {
 
     @Test
     void sparkRoleObjectAccessIsLimitedToTheThreeLayers() {
+        // Since #10 the role also reads its own jar (one object of the CDK staging bucket), see SparkJobsAppTest.
         List<String> allowed = List.of(bucketArn + "/bronze/*", bucketArn + "/silver/*", bucketArn + "/gold/*");
         for (Grant g : grantsOf(template, sparkRoleId())) {
             if (g.isService("s3") && g.action().toLowerCase().contains("object")) {
-                assertTrue(allowed.contains(g.resource()), "object action outside bronze/silver/gold: " + g);
+                boolean readsItsJar =
+                        g.action().equals("s3:GetObject") && InfraFixtures.isSparkJarObject(stack, g.resource());
+                assertTrue(
+                        allowed.contains(g.resource()) || readsItsJar,
+                        "object action outside bronze/silver/gold and the Spark jar: " + g);
             }
         }
     }

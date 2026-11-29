@@ -4,13 +4,18 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import software.amazon.awscdk.Duration;
+import software.amazon.awscdk.Stack;
 import software.amazon.awscdk.services.events.EventPattern;
 import software.amazon.awscdk.services.events.Rule;
 import software.amazon.awscdk.services.events.targets.SqsQueue;
+import software.amazon.awscdk.services.iam.PolicyStatement;
 import software.amazon.awscdk.services.lambda.IFunction;
+import software.amazon.awscdk.services.s3.IBucket;
 import software.amazon.awscdk.services.sqs.IQueue;
+import software.amazon.awscdk.services.stepfunctions.Chain;
 import software.amazon.awscdk.services.stepfunctions.Choice;
 import software.amazon.awscdk.services.stepfunctions.Condition;
+import software.amazon.awscdk.services.stepfunctions.CustomState;
 import software.amazon.awscdk.services.stepfunctions.DefinitionBody;
 import software.amazon.awscdk.services.stepfunctions.Fail;
 import software.amazon.awscdk.services.stepfunctions.JsonPath;
@@ -25,7 +30,8 @@ import software.constructs.Construct;
 
 /**
  * The daily pipeline as a Standard Step Functions state machine. Input (all optional):
- * {@code {"dates": ["YYYY-MM-DD", ...], "transform": true}}. Without {@code dates} it ingests yesterday in Spain (the
+ * {@code {"dates": ["YYYY-MM-DD", ...], "transform": true}}. With {@code transform}, each day then runs the two Spark
+ * jobs on EMR Serverless (bronze to silver, silver to gold). Without {@code dates} it ingests yesterday in Spain (the
  * ingestion Lambda default); {@code transform} defaults to false, because EMR Serverless runs only on explicit demo
  * runs (CLAUDE.md). Days run one at a time: every gold run commits to the shared dimensions (decided in #7).
  *
@@ -35,7 +41,7 @@ import software.constructs.Construct;
  */
 public final class DailyPipeline extends Construct {
 
-    /** Room for a backfill of several days and, from #10, the Spark job runs. */
+    /** Room for a backfill of several days, or a few days with the Spark job runs (infra/CLAUDE.md). */
     static final Duration EXECUTION_TIMEOUT = Duration.hours(2);
 
     /**
@@ -49,14 +55,30 @@ public final class DailyPipeline extends Construct {
 
     static final String INVALID_INPUT = "InvalidInput";
 
+    /** Service integration path; the ARN takes the stack partition, as the CDK task constructs do. */
+    static final String START_JOB_RUN_SYNC = ":states:::emr-serverless:startJobRun.sync";
+    /** Managed rule Step Functions creates for {@code .sync} EMR Serverless tasks (name from the AWS docs). */
+    static final String SPARK_JOB_EVENTS_RULE = "StepFunctionsGetEventsForEMRServerlessJobRule";
+    /** A day takes a few minutes (unverified until the first demo run); a stuck run stops here. */
+    static final int JOB_TIMEOUT_MINUTES = 30;
+
+    static final String SPARK_SUBMIT_SIZES = "--conf spark.driver.cores=1 --conf spark.driver.memory=3g"
+            + " --conf spark.executor.cores=1 --conf spark.executor.memory=3g --conf spark.executor.instances=1"
+            + " --conf spark.dynamicAllocation.enabled=false";
+
     static final List<String> FAILED_STATUSES = List.of("FAILED", "TIMED_OUT", "ABORTED");
 
     private final StateMachine stateMachine;
 
-    public DailyPipeline(Construct scope, String id, IFunction ingestion, IQueue failures) {
+    public DailyPipeline(
+            Construct scope, String id, IFunction ingestion, IQueue failures, SparkJobs sparkJobs, IBucket lake) {
         super(scope, id);
         Objects.requireNonNull(ingestion, "ingestion");
         Objects.requireNonNull(failures, "failures");
+        Objects.requireNonNull(sparkJobs, "sparkJobs");
+        Objects.requireNonNull(lake, "lake");
+        // The jobs take the bucket root as bronze root and Iceberg warehouse (table locations: BronzeToSilverJob).
+        String lakeRoot = "s3://" + lake.getBucketName();
 
         // Defaults first, then the execution input on top (shallow merge: the input wins). A null date is the
         // ingestion Lambda's "yesterday in Spain". Built with an intrinsic because the CDK drops null list items
@@ -87,11 +109,20 @@ public final class DailyPipeline extends Construct {
                 .backoffRate(2)
                 .build());
 
-        // Placeholder until #10 runs bronze -> silver -> gold on EMR Serverless for the date ingestion resolved.
-        Pass transform = Pass.Builder.create(this, "Transform")
-                .comment("Placeholder: #10 replaces it with the Spark job runs")
-                .parameters(Map.of("date", JsonPath.stringAt("$.ingestion.date")))
-                .build();
+        // Bronze -> silver, then silver -> gold, for the date the ingestion resolved (#10). `.sync` waits for the job
+        // run to end; a failed or timed-out run fails the state, so the day and the execution fail and the
+        // EventBridge rule below sends the alert. No Retry: a Spark failure is not transient, and every run costs.
+        // https://docs.aws.amazon.com/step-functions/latest/dg/connect-emr-serverless.html
+        CustomState bronzeToSilver = sparkJob(
+                "BronzeToSilver",
+                "dev.spainenergy.sparkjobs.BronzeToSilverJob",
+                "bronze-to-silver",
+                "'--bronze-root', '" + lakeRoot + "', ",
+                sparkJobs,
+                lakeRoot);
+        CustomState silverToGold = sparkJob(
+                "SilverToGold", "dev.spainenergy.sparkjobs.SilverToGoldJob", "silver-to-gold", "", sparkJobs, lakeRoot);
+        Chain transform = bronzeToSilver.next(silverToGold);
         Pass skipTransform = Pass.Builder.create(this, "SkipTransform").build();
         Choice transformRequested = Choice.Builder.create(this, "TransformRequested")
                 .build()
@@ -135,6 +166,7 @@ public final class DailyPipeline extends Construct {
                         setDefaults.next(applyInput).next(countDates).next(validInput)))
                 .timeout(EXECUTION_TIMEOUT)
                 .build();
+        grantSparkJobs(sparkJobs);
 
         // Status change events are sent automatically for Standard workflows (best effort).
         // https://docs.aws.amazon.com/step-functions/latest/dg/eventbridge-integration.html
@@ -151,6 +183,80 @@ public final class DailyPipeline extends Construct {
                         .build())
                 .targets(List.of(new SqsQueue(failures)))
                 .build();
+    }
+
+    /**
+     * One {@code startJobRun.sync} task. CDK has no L2 task for EMR Serverless, so the state is written as ASL.
+     * Small fixed sizes (driver and one executor, 1 vCPU and 3 GB + overhead each, so 4 GB workers): one day is a
+     * few hundred rows. {@code ExecutionTimeoutMinutes} stops a stuck run, which would otherwise bill until the
+     * execution timeout.
+     */
+    private CustomState sparkJob(
+            String stateName,
+            String mainClass,
+            String runName,
+            String extraArguments,
+            SparkJobs sparkJobs,
+            String lakeRoot) {
+        Map<String, Object> sparkSubmit = Map.of(
+                "EntryPoint",
+                sparkJobs.jar().getS3ObjectUrl(),
+                "EntryPointArguments.$",
+                "States.Array('--date', $.ingestion.date, " + extraArguments + "'--catalog', 'glue', '--warehouse', '"
+                        + lakeRoot + "')",
+                "SparkSubmitParameters",
+                "--class " + mainClass + " " + SPARK_SUBMIT_SIZES);
+        Map<String, Object> parameters = Map.of(
+                "ApplicationId", sparkJobs.applicationId(),
+                "ExecutionRoleArn", sparkJobs.jobRole().getRoleArn(),
+                "Name.$", "States.Format('" + runName + "-{}', $.ingestion.date)",
+                "ExecutionTimeoutMinutes", JOB_TIMEOUT_MINUTES,
+                "JobDriver", Map.of("SparkSubmit", sparkSubmit));
+        return CustomState.Builder.create(this, stateName)
+                .stateJson(Map.of(
+                        "Type",
+                        "Task",
+                        "Comment",
+                        "Spark job on EMR Serverless: " + mainClass,
+                        "Resource",
+                        "arn:" + Stack.of(this).getPartition() + START_JOB_RUN_SYNC,
+                        "Parameters",
+                        parameters,
+                        // Kept under its own key, so the day keeps $.ingestion.date for the next job.
+                        "ResultPath",
+                        "$.jobs." + stateName))
+                .build();
+    }
+
+    /**
+     * What {@code startJobRun.sync} needs, as documented by AWS (static resources, no wildcards on the application).
+     * Step Functions creates and uses the managed EventBridge rule to learn when the run ends.
+     * https://docs.aws.amazon.com/step-functions/latest/dg/connect-emr-serverless.html
+     */
+    private void grantSparkJobs(SparkJobs sparkJobs) {
+        Stack stack = Stack.of(this);
+        stateMachine.addToRolePolicy(PolicyStatement.Builder.create()
+                .sid("StartSparkJobRuns")
+                .actions(List.of("emr-serverless:StartJobRun"))
+                .resources(List.of(sparkJobs.applicationArn()))
+                .build());
+        stateMachine.addToRolePolicy(PolicyStatement.Builder.create()
+                .sid("WatchSparkJobRuns")
+                .actions(List.of("emr-serverless:GetJobRun", "emr-serverless:CancelJobRun"))
+                .resources(List.of(sparkJobs.applicationArn() + "/jobruns/*"))
+                .build());
+        stateMachine.addToRolePolicy(PolicyStatement.Builder.create()
+                .sid("PassSparkJobRole")
+                .actions(List.of("iam:PassRole"))
+                .resources(List.of(sparkJobs.jobRole().getRoleArn()))
+                .conditions(Map.of("StringEquals", Map.of("iam:PassedToService", "emr-serverless.amazonaws.com")))
+                .build());
+        stateMachine.addToRolePolicy(PolicyStatement.Builder.create()
+                .sid("SparkJobRunEvents")
+                .actions(List.of("events:PutTargets", "events:PutRule", "events:DescribeRule"))
+                .resources(List.of("arn:" + stack.getPartition() + ":events:" + stack.getRegion() + ":"
+                        + stack.getAccount() + ":rule/" + SPARK_JOB_EVENTS_RULE))
+                .build());
     }
 
     public StateMachine stateMachine() {

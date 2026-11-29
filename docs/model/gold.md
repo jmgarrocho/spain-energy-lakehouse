@@ -82,10 +82,13 @@ REE is (unverified), so the names stay neutral.
   old snapshots are cleaned with `expire_snapshots`, which silver and the fact need anyway. A change condition was
   rejected: forgetting a new column in it would silently stop Type 1 updates.
 - One gold run at a time: runs for different days commit to the same dimension tables, so the orchestration (#9)
-  must not run gold days in parallel.
+  must not run gold days in parallel. One execution runs its days one at a time; two overlapping executions are
+  not prevented (accepted in #10): one of them fails a dimension commit and sends the alert.
 - Order: `dim_series`, `dim_date`, fact, audit row. Iceberg commits are atomic per table only; if a later step fails,
   re-running the day writes everything again.
-- Silver revised after gold ran needs a gold re-run; Step Functions (#9) always runs both layers for a day.
+- Silver revised after gold ran needs a gold re-run. Step Functions runs both layers for a day only with
+  `transform: true` (#10); the daily schedule runs ingestion only, so a re-ingested (revised) bronze day reaches
+  silver and gold only through a manual transform run.
 - A gold re-run for a day must re-run insights for that day too: the daily summary (#12) stores no gold snapshot
   id, so a summary built before the re-run is stale and nothing else would tell (decided in #12).
 

@@ -412,10 +412,12 @@ class DailyPipelineTest {
     }
 
     @Test
-    void transformIsAPlaceholderNotAnotherTask() {
-        // Placeholder until #10 (EMR Serverless): the only Task in the pipeline is the ingestion Lambda.
+    void everyTaskIsTheIngestionLambdaOrAnEmrServerlessJobRun() {
+        // #10 replaced the transform placeholder with EMR Serverless jobs (see TransformJobsTest).
         for (Map<String, Object> task : statesOfType(asl, "Task")) {
-            assertTrue(invokesFunction(task, functionArn), "unexpected Task (transform is a placeholder): " + task);
+            assertTrue(
+                    invokesFunction(task, functionArn) || AslSimulator.isStartJobRunSync(task.get("Resource")),
+                    "unexpected Task: " + task);
         }
     }
 

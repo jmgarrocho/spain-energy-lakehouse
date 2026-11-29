@@ -63,10 +63,13 @@ class PipelineLeastPrivilegeTest {
 
     // ---------------------------------------------------------------- state machine role
 
+    // Since #10 the role also runs the EMR Serverless jobs: the full allow-list is in EmrJobsLeastPrivilegeTest.
     @Test
     void stateMachineRoleMayOnlyInvokeTheIngestionLambda() {
         String roleId = roleIdFromArn(stateMachineProps(template).get("RoleArn"));
-        List<Grant> grants = grantsOf(template, roleId);
+        List<Grant> grants = grantsOf(template, roleId).stream()
+                .filter(g -> g.isService("lambda"))
+                .toList();
 
         assertTrue(
                 grants.stream()
@@ -74,7 +77,7 @@ class PipelineLeastPrivilegeTest {
                                 && g.resource().equals(functionArn)),
                 "the state machine must be able to invoke the ingestion Lambda");
         for (Grant g : grants) {
-            assertEquals("lambda:InvokeFunction", g.action(), "unexpected state machine permission: " + g);
+            assertEquals("lambda:InvokeFunction", g.action(), "unexpected state machine Lambda permission: " + g);
             assertTrue(
                     g.resource().equals(functionArn) || g.resource().equals(functionArn + ":*"),
                     "the state machine may only invoke the ingestion Lambda (and its versions): " + g);
