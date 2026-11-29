@@ -11,6 +11,7 @@ import software.amazon.awscdk.RemovalPolicy;
 import software.amazon.awscdk.Stack;
 import software.amazon.awscdk.StackProps;
 import software.amazon.awscdk.TimeZone;
+import software.amazon.awscdk.services.athena.CfnNamedQuery;
 import software.amazon.awscdk.services.athena.CfnWorkGroup;
 import software.amazon.awscdk.services.cloudwatch.Alarm;
 import software.amazon.awscdk.services.cloudwatch.ComparisonOperator;
@@ -45,7 +46,8 @@ import software.constructs.Construct;
 /**
  * The lake: one S3 bucket ({@code bronze/}, {@code silver/}, {@code gold/}), the Glue databases, the REE ingestion
  * Lambda, the daily pipeline (Step Functions), the Spark jobs (EMR Serverless application, jar, role), the insights
- * Lambda (daily LLM summary) with its Athena workgroup, and the failure path (SQS dead-letter queue, alarm, SNS email).
+ * Lambda (daily LLM summary) with its Athena workgroup and example queries, and the failure path (SQS dead-letter
+ * queue, alarm, SNS email).
  * Cost rules from CLAUDE.md: no VPC, 7-day log retention, no Glue jobs.
  */
 public final class LakehouseStack extends Stack {
@@ -97,6 +99,7 @@ public final class LakehouseStack extends Stack {
     private final Function ingestion;
     private final Function insights;
     private final CfnWorkGroup athenaWorkGroup;
+    private final List<CfnNamedQuery> athenaQueries;
     private final Role sparkJobRole;
     private final SparkJobs sparkJobs;
     private final Queue failures;
@@ -194,6 +197,8 @@ public final class LakehouseStack extends Stack {
                 .build());
 
         athenaWorkGroup = createAthenaWorkGroup();
+        // Example queries over gold (#13), saved in the workgroup: one per .sql file in the athena/ resources.
+        athenaQueries = AthenaQueries.create(this, athenaWorkGroup, AthenaQueries.load());
         insights = createInsightsFunction(jars.insights(), bedrockModelId);
 
         sparkJobRole = createSparkJobRole();
@@ -407,6 +412,10 @@ public final class LakehouseStack extends Stack {
 
     public CfnWorkGroup athenaWorkGroup() {
         return athenaWorkGroup;
+    }
+
+    public List<CfnNamedQuery> athenaQueries() {
+        return athenaQueries;
     }
 
     public Role sparkJobRole() {

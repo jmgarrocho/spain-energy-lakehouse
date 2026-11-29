@@ -21,11 +21,14 @@ logged in `AI-LOG.md` is the `estimator` subagent's breakdown, approved by the h
 | #13 | Glue + Athena example queries | `infra` | v1.0 | 1 h | #7 |
 | #14 | Observability: CloudWatch alarms, X-Ray | `infra` | v1.1 | 2 h | #9 |
 | #15 | Integration tests: ArchUnit, Testcontainers + LocalStack | all | v1.1 | 3 h | #3 |
+| #31 | Glue table over insights daily summaries + `unverified_numbers` query | `infra` | v1.1 | 1 h | #13, #26 |
 | #26 | Wire the insights Lambda into CDK and the daily pipeline | `infra` | v1.0 | 2 h | #10, #12 |
+| #33 | First deploy and demo run of the pipeline in AWS | `infra` | v1.0 | 2 h | #10, #13, #26 |
 | #16 | Light docs: README, C4, data model, ADRs, AI-LOG summary | `docs` | v1.0 | 4 h | all v1.0 |
 
-**v1.0** = #1–#3, #5–#7, #9, #10, #12, #13, #26, #16 · **v1.1** = #4, #8, #11, #14, #15.
+**v1.0** = #1–#3, #5–#7, #9, #10, #12, #13, #26, #33, #16 · **v1.1** = #4, #8, #11, #14, #15, #31.
 #10 and #26 moved to v1.0 after #12: without them gold never exists in AWS (the transform step is a placeholder), so
 #13 has no data to query and the daily summary never runs.
-Next: #10 → #26 → #13 → #16.
+Next: #10 → #26 → #13 → #33 → #16. #33 (demo run) goes before #16 so the final docs report measured results
+instead of "(unverified)" points.
 Riskiest first: #6 (Spark + Iceberg + Glue versions) right after #3.
