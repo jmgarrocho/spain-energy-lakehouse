@@ -14,15 +14,19 @@ import java.util.Set;
  * <p>It follows the ASL spec (https://states-language.net/spec.html) for only what {@code DailyPipeline} uses
  * (trimmed on purpose, decided in #9): Pass, Task, Choice, inline Map, Succeed, Fail; Parameters / ItemSelector,
  * ResultPath, OutputPath; Retry (first matching retrier, MaxAttempts, exponential backoff); the intrinsics
- * {@code States.JsonMerge}, {@code States.StringToJson} and {@code States.ArrayLength}. Like Step Functions, a
+ * {@code States.JsonMerge}, {@code States.StringToJson}, {@code States.ArrayLength}, {@code States.Array} and
+ * {@code States.Format} (the last two added in #10 for the EMR Serverless job arguments). Like Step Functions, a
  * missing path fails with {@code States.Runtime}, which no retrier handles. Any other field or construct fails
  * loudly with an {@link AssertionError}: extend the simulator when the pipeline grows.
  *
  * <p>It only checks the definition against this reading of the spec; whether the real service evaluates the
  * intrinsics the same way is checked once after the first deploy (see infra/CLAUDE.md).
  *
- * <p>The only Task it can run is the ingestion Lambda (by ARN, payload response only), answered by a hand-written
- * fake. Maps run their items sequentially and in order.
+ * <p>It runs two kinds of Task, each answered by a hand-written fake: the ingestion Lambda (by ARN, payload response
+ * only) and, since #10, the EMR Serverless job run ({@code arn:<partition>:states:::emr-serverless:startJobRun.sync}),
+ * whose outcome the test injects: the fake returns the finished job run, or throws {@link JobRunFailure} with the
+ * error Step Functions would report (a failed, cancelled or timed-out run). Maps run their items sequentially and in
+ * order.
  */
 final class AslSimulator {
 
@@ -42,6 +46,28 @@ final class AslSimulator {
         }
     }
 
+    /**
+     * A fake EMR Serverless {@code startJobRun.sync}: receives the effective {@code Parameters} (ApplicationId,
+     * ExecutionRoleArn, JobDriver, ...) and returns the finished job run, or throws {@link JobRunFailure}.
+     */
+    @FunctionalInterface
+    interface FakeEmrServerless {
+        Object startJobRunSync(Map<String, Object> parameters);
+
+        /** Every job run succeeds. */
+        FakeEmrServerless ALWAYS_SUCCEEDS = parameters -> json("JobRunId", "00fake", "State", "SUCCESS");
+    }
+
+    /** A job run that did not end in SUCCESS, as the {@code .sync} integration reports it to the state machine. */
+    static final class JobRunFailure extends RuntimeException {
+        final String error;
+
+        JobRunFailure(String error) {
+            super(error);
+            this.error = error;
+        }
+    }
+
     /** A Step Functions error (the {@code Error} / {@code Cause} pair). */
     static final class StatesError extends RuntimeException {
         final String error;
@@ -56,6 +82,9 @@ final class AslSimulator {
 
     record LambdaCall(int seq, Integer mapIndex, Object payload) {}
 
+    /** One {@code startJobRun.sync} attempt: the state that started it and its effective Parameters. */
+    record JobRunCall(int seq, Integer mapIndex, String state, Map<String, Object> parameters) {}
+
     record RetryEvent(String state, String error, double delaySeconds) {}
 
     record Outcome(
@@ -64,6 +93,7 @@ final class AslSimulator {
             Object output,
             List<Visit> visits,
             List<LambdaCall> lambdaCalls,
+            List<JobRunCall> jobRuns,
             List<RetryEvent> retries) {
 
         boolean succeeded() {
@@ -81,17 +111,31 @@ final class AslSimulator {
     private final Map<String, Object> definition;
     private final String ingestionFunctionArn;
     private final FakeLambda lambda;
+    private final FakeEmrServerless emr;
 
     private int seq;
     private int transitions;
     private List<Visit> visits;
     private List<LambdaCall> calls;
+    private List<JobRunCall> jobRuns;
     private List<RetryEvent> retries;
 
     AslSimulator(Map<String, Object> definition, String ingestionFunctionArn, FakeLambda lambda) {
+        this(definition, ingestionFunctionArn, lambda, FakeEmrServerless.ALWAYS_SUCCEEDS);
+    }
+
+    AslSimulator(
+            Map<String, Object> definition, String ingestionFunctionArn, FakeLambda lambda, FakeEmrServerless emr) {
         this.definition = definition;
         this.ingestionFunctionArn = ingestionFunctionArn;
         this.lambda = lambda;
+        this.emr = emr;
+    }
+
+    /** True for the EMR Serverless run-a-job (.sync) integration, with a literal or tokenized partition. */
+    static boolean isStartJobRunSync(Object resource) {
+        String r = String.valueOf(resource);
+        return r.startsWith("arn:") && r.endsWith(":states:::emr-serverless:startJobRun.sync");
     }
 
     Outcome run(Object input) {
@@ -99,6 +143,7 @@ final class AslSimulator {
         transitions = 0;
         visits = new ArrayList<>();
         calls = new ArrayList<>();
+        jobRuns = new ArrayList<>();
         retries = new ArrayList<>();
         if ("JSONata".equals(definition.get("QueryLanguage"))) {
             throw new AssertionError("AslSimulator supports JSONPath only, the definition uses JSONata");
@@ -107,9 +152,9 @@ final class AslSimulator {
         context.put("Execution", new LinkedHashMap<>(Map.of("Input", copy(input), "Name", "test-execution")));
         try {
             Object output = runMachine(definition, copy(input), context);
-            return new Outcome("SUCCEEDED", null, output, visits, calls, retries);
+            return new Outcome("SUCCEEDED", null, output, visits, calls, jobRuns, retries);
         } catch (StatesError e) {
-            return new Outcome("FAILED", e.error, null, visits, calls, retries);
+            return new Outcome("FAILED", e.error, null, visits, calls, jobRuns, retries);
         }
     }
 
@@ -288,7 +333,7 @@ final class AslSimulator {
                 Object effective =
                         state.containsKey("Parameters") ? template(state.get("Parameters"), in, context) : in;
                 visit(name, type, context, effective);
-                result = invokeTask(state, effective, context);
+                result = invokeTask(name, state, effective, context);
                 break;
             }
             case "Map": {
@@ -318,12 +363,25 @@ final class AslSimulator {
         return outputPath(state, resultPath(state.get("ResultPath"), state, raw, result));
     }
 
-    private Object invokeTask(Map<String, Object> state, Object effective, Map<String, Object> context) {
+    private Object invokeTask(String name, Map<String, Object> state, Object effective, Map<String, Object> context) {
         String resource = String.valueOf(state.get("Resource"));
         if (resource.equals(ingestionFunctionArn) || resource.startsWith(ingestionFunctionArn + ":")) {
             return callLambda(effective, context);
         }
+        if (isStartJobRunSync(resource)) {
+            return startJobRun(name, effective, context);
+        }
         throw new AssertionError("unsupported Task resource " + resource);
+    }
+
+    private Object startJobRun(String name, Object parameters, Map<String, Object> context) {
+        Map<String, Object> p = asMap(copy(parameters));
+        jobRuns.add(new JobRunCall(seq++, mapIndex(context), name, p));
+        try {
+            return copy(emr.startJobRunSync(asMap(copy(p))));
+        } catch (JobRunFailure f) {
+            throw new StatesError(f.error, "job run did not succeed");
+        }
     }
 
     private Object callLambda(Object payload, Map<String, Object> context) {
@@ -512,6 +570,28 @@ final class AslSimulator {
                     throw new StatesError("States.Runtime", "States.ArrayLength needs an array, got " + args.get(0));
                 }
                 return list.size();
+            case "States.Array":
+                return args;
+            case "States.Format": {
+                String format = String.valueOf(args.get(0));
+                StringBuilder out = new StringBuilder();
+                int next = 1;
+                for (int i = 0; i < format.length(); i++) {
+                    if (format.startsWith("{}", i)) {
+                        if (next >= args.size()) {
+                            throw new StatesError("States.Runtime", "States.Format has too few arguments: " + call);
+                        }
+                        out.append(args.get(next++));
+                        i++;
+                    } else {
+                        out.append(format.charAt(i));
+                    }
+                }
+                if (next != args.size()) {
+                    throw new StatesError("States.Runtime", "States.Format has too many arguments: " + call);
+                }
+                return out.toString();
+            }
             case "States.StringToJson":
                 try {
                     return new com.fasterxml.jackson.databind.ObjectMapper()

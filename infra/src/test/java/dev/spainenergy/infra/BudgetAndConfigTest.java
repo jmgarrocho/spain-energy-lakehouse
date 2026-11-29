@@ -2,6 +2,7 @@ package dev.spainenergy.infra;
 
 import static dev.spainenergy.infra.InfraFixtures.ALERT_EMAIL;
 import static dev.spainenergy.infra.InfraFixtures.dummyJar;
+import static dev.spainenergy.infra.InfraFixtures.dummySparkJar;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -111,19 +112,25 @@ class BudgetAndConfigTest {
 
     @Test
     void synthesisFailsWithClearMessageWhenAlertEmailIsMissing() throws IOException {
-        Path jar = dummyJar(Files.createTempDirectory(tempDir, "missing"));
+        Path dir = Files.createTempDirectory(tempDir, "missing");
+        Path jar = dummyJar(dir);
+        Path sparkJar = dummySparkJar(dir);
         App app = new App();
 
-        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> LakehouseApp.build(app, jar));
+        IllegalArgumentException e =
+                assertThrows(IllegalArgumentException.class, () -> LakehouseApp.build(app, jar, sparkJar));
         assertTrue(e.getMessage().contains("alertEmail"), "message must name alertEmail: " + e.getMessage());
     }
 
     @Test
     void synthesisFailsWhenAlertEmailIsBlank() throws IOException {
-        Path jar = dummyJar(Files.createTempDirectory(tempDir, "blank"));
+        Path dir = Files.createTempDirectory(tempDir, "blank");
+        Path jar = dummyJar(dir);
+        Path sparkJar = dummySparkJar(dir);
         App app = InfraFixtures.appWithContext(Map.of("alertEmail", "   "));
 
-        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> LakehouseApp.build(app, jar));
+        IllegalArgumentException e =
+                assertThrows(IllegalArgumentException.class, () -> LakehouseApp.build(app, jar, sparkJar));
         assertTrue(e.getMessage().contains("alertEmail"), "message must name alertEmail: " + e.getMessage());
     }
 

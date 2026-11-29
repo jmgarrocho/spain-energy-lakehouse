@@ -28,11 +28,22 @@ final class InfraFixtures {
 
     /** A tiny but valid zip, so the tests do not depend on the ingestion build. */
     static Path dummyJar(Path dir) throws IOException {
-        Path jar = dir.resolve("ingestion-dummy.jar");
+        return zip(dir.resolve("ingestion-dummy.jar"), "placeholder.txt", "dummy");
+    }
+
+    /**
+     * A tiny valid jar standing in for the shaded {@code spark-jobs-<version>-all.jar} (#10). Its content differs
+     * from {@link #dummyJar} so the two CDK assets get different hashes (and object keys).
+     */
+    static Path dummySparkJar(Path dir) throws IOException {
+        return zip(dir.resolve("spark-jobs-dummy-all.jar"), "dev/spainenergy/sparkjobs/placeholder.txt", "spark");
+    }
+
+    private static Path zip(Path jar, String entry, String content) throws IOException {
         try (OutputStream out = Files.newOutputStream(jar);
                 ZipOutputStream zip = new ZipOutputStream(out)) {
-            zip.putNextEntry(new ZipEntry("placeholder.txt"));
-            zip.write("dummy".getBytes());
+            zip.putNextEntry(new ZipEntry(entry));
+            zip.write(content.getBytes());
             zip.closeEntry();
         }
         return jar;
@@ -65,7 +76,7 @@ final class InfraFixtures {
     }
 
     static LakehouseApp.Stacks synth(Path tempDir) throws IOException {
-        return LakehouseApp.build(appWithAlertEmail(), dummyJar(tempDir));
+        return LakehouseApp.build(appWithAlertEmail(), dummyJar(tempDir), dummySparkJar(tempDir));
     }
 
     // ---------------------------------------------------------------- template navigation
@@ -155,6 +166,19 @@ final class InfraFixtures {
 
     /** All Allow grants of a role, from AWS::IAM::Policy resources attached to it and its inline policies. */
     static List<Grant> grantsOf(Template template, String roleId) {
+        List<Grant> grants = new ArrayList<>();
+        for (Map<?, ?> st : allowStatementsOf(template, roleId)) {
+            for (Object action : asList(st.get("Action"))) {
+                for (Object resource : asList(st.get("Resource"))) {
+                    grants.add(new Grant(String.valueOf(action), render(resource)));
+                }
+            }
+        }
+        return grants;
+    }
+
+    /** The raw Allow statements of a role (with their {@code Condition}), same sources as {@link #grantsOf}. */
+    static List<Map<?, ?>> allowStatementsOf(Template template, String roleId) {
         List<Object> statements = new ArrayList<>();
         String roleRef = "${" + roleId + "}";
         template.findResources("AWS::IAM::Policy").forEach((id, res) -> {
@@ -170,19 +194,51 @@ final class InfraFixtures {
             statements.addAll(statementsOf(((Map<?, ?>) policy).get("PolicyDocument")));
         }
 
-        List<Grant> grants = new ArrayList<>();
+        List<Map<?, ?>> allows = new ArrayList<>();
         for (Object s : statements) {
             Map<?, ?> st = (Map<?, ?>) s;
-            if (!"Allow".equals(st.get("Effect"))) {
-                continue;
-            }
-            for (Object action : asList(st.get("Action"))) {
-                for (Object resource : asList(st.get("Resource"))) {
-                    grants.add(new Grant(String.valueOf(action), render(resource)));
-                }
+            if ("Allow".equals(st.get("Effect"))) {
+                allows.add(st);
             }
         }
-        return grants;
+        return allows;
+    }
+
+    /** Logical id of the Spark job role: the only role trusted by EMR Serverless. */
+    static String sparkRoleId(Template template) {
+        List<String> ids = new ArrayList<>();
+        template.findResources("AWS::IAM::Role").forEach((id, role) -> {
+            if (String.valueOf(props(role).get("AssumeRolePolicyDocument")).contains("emr-serverless.amazonaws.com")) {
+                ids.add(id);
+            }
+        });
+        assertEquals(1, ids.size(), "expected exactly one role trusted by EMR Serverless, found " + ids);
+        return ids.get(0);
+    }
+
+    /** Bucket name of the Spark jar asset (the CDK staging bucket), rendered like the template values. */
+    static String sparkJarBucket(LakehouseStack stack) {
+        return render(stack.resolve(stack.sparkJobs().jar().getS3BucketName()));
+    }
+
+    /** Object key of the Spark jar asset ({@code <hash>.jar}). */
+    static String sparkJarKey(LakehouseStack stack) {
+        return render(stack.resolve(stack.sparkJobs().jar().getS3ObjectKey()));
+    }
+
+    /** True if a rendered IAM resource is the Spark jar object ({@code arn:<partition>:s3:::<bucket>/<key>}). */
+    static boolean isSparkJarObject(LakehouseStack stack, String resource) {
+        return resource.startsWith("arn:")
+                && resource.endsWith(":s3:::" + sparkJarBucket(stack) + "/" + sparkJarKey(stack));
+    }
+
+    /** Logical id of the state machine role ({@code RoleArn: {Fn::GetAtt: [role, Arn]}}). */
+    static String stateMachineRoleId(Template template) {
+        String rendered =
+                render(StateMachineFixtures.stateMachineProps(template).get("RoleArn"));
+        assertEquals(
+                true, rendered.startsWith("${") && rendered.endsWith(".Arn}"), "role must be a GetAtt: " + rendered);
+        return rendered.substring(2, rendered.length() - ".Arn}".length());
     }
 
     private static List<?> statementsOf(Object policyDocument) {

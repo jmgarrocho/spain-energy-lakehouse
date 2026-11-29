@@ -21,6 +21,10 @@
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <!-- Reproducible jars: the same code gives the same bytes, so CDK asset hashes (Lambda code, the 117 MB Spark
+             jar, the state machine EntryPoint) only change when the code does (decided in #10). Any fixed date works.
+             https://maven.apache.org/guides/mini/guide-reproducible-builds.html -->
+        <project.build.outputTimestamp>2026-01-01T00:00:00Z</project.build.outputTimestamp>
         <!-- Lambdas and infra run on Java 21. domain and spark-jobs override to 17 (Spark 3.5). -->
         <maven.compiler.release>21</maven.compiler.release>
 
@@ -49,6 +53,7 @@
         <!-- Plugins -->
         <compiler.plugin.version>3.16.0</compiler.plugin.version>
         <surefire.plugin.version>3.6.1</surefire.plugin.version>
+        <failsafe.plugin.version>3.6.1</failsafe.plugin.version>
         <shade.plugin.version>3.6.2</shade.plugin.version>
         <enforcer.plugin.version>3.7.0</enforcer.plugin.version>
         <exec.plugin.version>3.7.0</exec.plugin.version>
@@ -145,6 +150,11 @@
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-surefire-plugin</artifactId>
                     <version>${surefire.plugin.version}</version>
+                </plugin>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-failsafe-plugin</artifactId>
+                    <version>${failsafe.plugin.version}</version>
                 </plugin>
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>

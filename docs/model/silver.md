@@ -32,8 +32,8 @@ National electricity demand from REE (`demanda/demanda-tiempo-real`), written by
 - `MERGE INTO` on the keys: re-running a day updates values and never duplicates rows. Rows of that day that
   are no longer in the re-ingested bronze file are deleted (`WHEN NOT MATCHED BY SOURCE`), so the day in silver
   always equals the latest bronze. Other days are never touched.
-- Assumption: bronze for the day does not change while the job runs (Step Functions runs ingestion first, never
-  concurrently). The validated rows are cached, not checkpointed, so if Spark loses them it re-reads bronze; a
+- Assumption: bronze for the day does not change while the job runs (inside one Step Functions execution, ingestion
+  runs first, never concurrently; two overlapping executions are not prevented, see `infra/CLAUDE.md`, #10). The validated rows are cached, not checkpointed, so if Spark loses them it re-reads bronze; a
   manual re-run overlapping an ingestion of the same day could write rows that were not validated.
 - Hourly aggregation is in gold ([gold.md](gold.md)), keyed on the UTC hour: `(local_date, local_hour)` is not
   unique on the October DST day.
