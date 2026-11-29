@@ -3,11 +3,15 @@ package dev.spainenergy.infra;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import software.amazon.awscdk.Duration;
 import software.amazon.awscdk.RemovalPolicy;
 import software.amazon.awscdk.Stack;
 import software.amazon.awscdk.StackProps;
 import software.amazon.awscdk.TimeZone;
+import software.amazon.awscdk.services.athena.CfnWorkGroup;
 import software.amazon.awscdk.services.cloudwatch.Alarm;
 import software.amazon.awscdk.services.cloudwatch.ComparisonOperator;
 import software.amazon.awscdk.services.cloudwatch.MetricOptions;
@@ -40,7 +44,8 @@ import software.constructs.Construct;
 
 /**
  * The lake: one S3 bucket ({@code bronze/}, {@code silver/}, {@code gold/}), the Glue databases, the REE ingestion
- * Lambda, the daily pipeline (Step Functions), the Spark jobs (EMR Serverless application, jar, role) and the failure path (SQS dead-letter queue, alarm, SNS email).
+ * Lambda, the daily pipeline (Step Functions), the Spark jobs (EMR Serverless application, jar, role), the insights
+ * Lambda (daily LLM summary) with its Athena workgroup, and the failure path (SQS dead-letter queue, alarm, SNS email).
  * Cost rules from CLAUDE.md: no VPC, 7-day log retention, no Glue jobs.
  */
 public final class LakehouseStack extends Stack {
@@ -54,8 +59,44 @@ public final class LakehouseStack extends Stack {
      */
     static final Duration INGESTION_TIMEOUT = Duration.seconds(120);
 
+    static final String INSIGHTS_HANDLER = "dev.spainenergy.insights.adapters.in.InsightsHandler::handleRequest";
+    /**
+     * Worst case of one invocation is ~2 min: ~60 s of Athena polling plus a 60 s Bedrock call (insights/CLAUDE.md,
+     * decided in #12). Billing is by actual duration.
+     */
+    static final Duration INSIGHTS_TIMEOUT = Duration.minutes(3);
+    /**
+     * Claude Haiku 4.5 through the EU cross-region inference profile (unverified: the id and that it is offered in
+     * the deploy region; check the Bedrock console before the first demo run). Override with {@code -c
+     * bedrockModelId=<id>}.
+     */
+    static final String DEFAULT_BEDROCK_MODEL_ID = "eu.anthropic.claude-haiku-4-5-20251001-v1:0";
+    /**
+     * Geographic prefixes of Bedrock cross-region inference profile ids (unverified: the list AWS documents may grow).
+     * https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-support.html
+     */
+    static final Pattern INFERENCE_PROFILE_ID = Pattern.compile("^(us|eu|apac|jp|au|ca|us-gov|global)\\.(.+)$");
+
+    static final String ATHENA_WORKGROUP = "lakehouse";
+    static final String ATHENA_RESULTS_PREFIX = "athena-results/";
+    /** 1 GB per query (the minimum Athena accepts is 10 MB); one gold day is a few KB. Athena bills 5 USD per TB. */
+    static final long ATHENA_BYTES_SCANNED_CUTOFF = 1_000_000_000L;
+    /** Query results are only read right after the query, by the same caller. */
+    static final Duration ATHENA_RESULTS_EXPIRATION = Duration.days(7);
+
+    /** The jars deployed by the stack, all built by {@code mvn -B package}. */
+    public record Jars(Path ingestion, Path sparkJobs, Path insights) {
+        public Jars {
+            Objects.requireNonNull(ingestion, "ingestion");
+            Objects.requireNonNull(sparkJobs, "sparkJobs");
+            Objects.requireNonNull(insights, "insights");
+        }
+    }
+
     private final Bucket bucket;
     private final Function ingestion;
+    private final Function insights;
+    private final CfnWorkGroup athenaWorkGroup;
     private final Role sparkJobRole;
     private final SparkJobs sparkJobs;
     private final Queue failures;
@@ -63,8 +104,10 @@ public final class LakehouseStack extends Stack {
     private final DailyPipeline pipeline;
 
     public LakehouseStack(
-            Construct scope, String id, StackProps props, String alertEmail, Path ingestionJar, Path sparkJobsJar) {
+            Construct scope, String id, StackProps props, String alertEmail, Jars jars, String bedrockModelId) {
         super(scope, id, props);
+        Objects.requireNonNull(jars, "jars");
+        Objects.requireNonNull(bedrockModelId, "bedrockModelId");
 
         // Retained on stack deletion: losing bronze would lose history the API may not serve again.
         bucket = Bucket.Builder.create(this, "LakeBucket")
@@ -74,10 +117,17 @@ public final class LakehouseStack extends Stack {
                 .removalPolicy(RemovalPolicy.RETAIN)
                 // Parts of a failed multipart upload are billed but invisible in listings (decided in #5).
                 // https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpu-abort-incomplete-mpu-lifecycle-config.html
-                .lifecycleRules(List.of(LifecycleRule.builder()
-                        .id("abort-incomplete-multipart-uploads")
-                        .abortIncompleteMultipartUploadAfter(Duration.days(1))
-                        .build()))
+                .lifecycleRules(List.of(
+                        LifecycleRule.builder()
+                                .id("abort-incomplete-multipart-uploads")
+                                .abortIncompleteMultipartUploadAfter(Duration.days(1))
+                                .build(),
+                        // Athena writes a result file per query; nothing reads them after the query (#26).
+                        LifecycleRule.builder()
+                                .id("expire-athena-results")
+                                .prefix(ATHENA_RESULTS_PREFIX)
+                                .expiration(ATHENA_RESULTS_EXPIRATION)
+                                .build()))
                 .build();
 
         // The jobs never create databases (decided in #6): CDK owns them. Retained like the bucket, so a stack
@@ -128,7 +178,7 @@ public final class LakehouseStack extends Stack {
                 .runtime(Runtime.JAVA_21)
                 .architecture(Architecture.ARM_64)
                 .handler(INGESTION_HANDLER)
-                .code(Code.fromAsset(ingestionJar.toString()))
+                .code(Code.fromAsset(jars.ingestion().toString()))
                 .memorySize(512)
                 .timeout(INGESTION_TIMEOUT)
                 .environment(Map.of("BUCKET_NAME", bucket.getBucketName()))
@@ -143,9 +193,12 @@ public final class LakehouseStack extends Stack {
                 .resources(List.of(bucket.arnForObjects("bronze/*")))
                 .build());
 
+        athenaWorkGroup = createAthenaWorkGroup();
+        insights = createInsightsFunction(jars.insights(), bedrockModelId);
+
         sparkJobRole = createSparkJobRole();
-        sparkJobs = new SparkJobs(this, "SparkJobs", sparkJobsJar, sparkJobRole);
-        pipeline = new DailyPipeline(this, "DailyPipeline", ingestion, failures, sparkJobs, bucket);
+        sparkJobs = new SparkJobs(this, "SparkJobs", jars.sparkJobs(), sparkJobRole);
+        pipeline = new DailyPipeline(this, "DailyPipeline", ingestion, insights, failures, sparkJobs, bucket);
 
         // EventBridge Scheduler evaluates the cron in Europe/Madrid, so 06:00 stays 06:00 local on DST days.
         // It only starts the execution: failures inside it reach the queue through the pipeline's EventBridge rule;
@@ -167,6 +220,131 @@ public final class LakehouseStack extends Stack {
                                 .deadLetterQueue(failures)
                                 .build()))
                 .build();
+    }
+
+    /**
+     * The workgroup the insights Lambda (and #13's queries) run in. Its settings are enforced, so a client cannot send
+     * results elsewhere or lift the per-query scan cutoff. Results go to the lake bucket under {@link
+     * #ATHENA_RESULTS_PREFIX}, expired by a lifecycle rule.
+     * https://docs.aws.amazon.com/athena/latest/ug/workgroups-settings-override.html
+     */
+    private CfnWorkGroup createAthenaWorkGroup() {
+        return CfnWorkGroup.Builder.create(this, "AthenaWorkGroup")
+                .name(ATHENA_WORKGROUP)
+                .description("Queries on the lake (insights Lambda, example queries)")
+                .state("ENABLED")
+                // Deleting the stack deletes the workgroup with its query history (no data is stored in it).
+                .recursiveDeleteOption(true)
+                .workGroupConfiguration(CfnWorkGroup.WorkGroupConfigurationProperty.builder()
+                        .enforceWorkGroupConfiguration(true)
+                        .bytesScannedCutoffPerQuery(ATHENA_BYTES_SCANNED_CUTOFF)
+                        .publishCloudWatchMetricsEnabled(false)
+                        .resultConfiguration(CfnWorkGroup.ResultConfigurationProperty.builder()
+                                .outputLocation(bucket.s3UrlForObject(ATHENA_RESULTS_PREFIX))
+                                .encryptionConfiguration(CfnWorkGroup.EncryptionConfigurationProperty.builder()
+                                        .encryptionOption("SSE_S3")
+                                        .build())
+                                .build())
+                        .build())
+                .build();
+    }
+
+    /**
+     * The insights Lambda (#12): reads one day of gold through Athena, asks Bedrock for the summary and writes it to
+     * {@code insights/daily_summary/}. Invoked by the pipeline after {@code SilverToGold}. No VPC, 7-day logs.
+     */
+    private Function createInsightsFunction(Path jar, String bedrockModelId) {
+        LogGroup logs = LogGroup.Builder.create(this, "InsightsLogs")
+                .retention(RetentionDays.ONE_WEEK)
+                .removalPolicy(RemovalPolicy.DESTROY)
+                .build();
+        Function function = Function.Builder.create(this, "InsightsFunction")
+                .description("Writes the daily LLM summary of one Spanish day of gold demand")
+                .runtime(Runtime.JAVA_21)
+                .architecture(Architecture.ARM_64)
+                .handler(INSIGHTS_HANDLER)
+                .code(Code.fromAsset(jar.toString()))
+                .memorySize(512)
+                .timeout(INSIGHTS_TIMEOUT)
+                // No ATHENA_OUTPUT_LOCATION: the workgroup enforces its own results location.
+                .environment(Map.of(
+                        "BUCKET_NAME", bucket.getBucketName(),
+                        "ATHENA_WORKGROUP", ATHENA_WORKGROUP,
+                        "BEDROCK_MODEL_ID", bedrockModelId))
+                .logGroup(logs)
+                // Like ingestion: the state machine owns retries and alerts.
+                .retryAttempts(0)
+                .build();
+
+        String regionAccount = ":" + getRegion() + ":" + getAccount() + ":";
+        // Athena checks the caller's Glue and S3 permissions for the tables it reads and the results it writes.
+        // https://docs.aws.amazon.com/athena/latest/ug/workgroups-iam-policy.html
+        // https://docs.aws.amazon.com/athena/latest/ug/fine-grained-access-to-glue-resources.html
+        function.addToRolePolicy(PolicyStatement.Builder.create()
+                .sid("RunAthenaQueries")
+                .actions(List.of(
+                        "athena:StartQueryExecution",
+                        "athena:GetQueryExecution",
+                        "athena:GetQueryResults",
+                        "athena:StopQueryExecution"))
+                .resources(
+                        List.of("arn:" + getPartition() + ":athena" + regionAccount + "workgroup/" + ATHENA_WORKGROUP))
+                .build());
+        String catalog = "arn:" + getPartition() + ":glue" + regionAccount;
+        function.addToRolePolicy(PolicyStatement.Builder.create()
+                .sid("ReadGoldCatalog")
+                .actions(List.of("glue:GetDatabase", "glue:GetTable"))
+                .resources(List.of(catalog + "catalog", catalog + "database/gold", catalog + "table/gold/*"))
+                .build());
+        function.addToRolePolicy(PolicyStatement.Builder.create()
+                .sid("ReadGold")
+                .actions(List.of("s3:GetObject"))
+                .resources(List.of(bucket.arnForObjects("gold/*")))
+                .build());
+        function.addToRolePolicy(PolicyStatement.Builder.create()
+                .sid("AthenaResults")
+                .actions(List.of("s3:GetObject", "s3:PutObject", "s3:AbortMultipartUpload"))
+                .resources(List.of(bucket.arnForObjects(ATHENA_RESULTS_PREFIX + "*")))
+                .build());
+        function.addToRolePolicy(PolicyStatement.Builder.create()
+                .sid("ListGoldAndResults")
+                .actions(List.of("s3:ListBucket"))
+                .resources(List.of(bucket.getBucketArn()))
+                .conditions(Map.of("StringLike", Map.of("s3:prefix", List.of("gold/*", ATHENA_RESULTS_PREFIX + "*"))))
+                .build());
+        function.addToRolePolicy(PolicyStatement.Builder.create()
+                .sid("LocateResultsBucket")
+                .actions(List.of("s3:GetBucketLocation"))
+                .resources(List.of(bucket.getBucketArn()))
+                .build());
+        function.addToRolePolicy(PolicyStatement.Builder.create()
+                .sid("WriteSummary")
+                .actions(List.of("s3:PutObject"))
+                .resources(List.of(bucket.arnForObjects("insights/daily_summary/*")))
+                .build());
+        function.addToRolePolicy(PolicyStatement.Builder.create()
+                .sid("InvokeSummaryModel")
+                .actions(List.of("bedrock:InvokeModel"))
+                .resources(bedrockResources(bedrockModelId))
+                .build());
+        return function;
+    }
+
+    /**
+     * What {@code bedrock:InvokeModel} needs for {@code modelId}. A cross-region inference profile needs the profile
+     * in this region and the foundation model in every region it routes to (hence {@code *}); a plain model id needs
+     * only the foundation model here.
+     * https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-prereq.html
+     */
+    List<String> bedrockResources(String modelId) {
+        String bedrock = "arn:" + getPartition() + ":bedrock:";
+        Matcher profile = INFERENCE_PROFILE_ID.matcher(modelId);
+        if (profile.matches()) {
+            return List.of(
+                    bedrock + getRegion() + ":" + getAccount() + ":inference-profile/" + modelId,
+                    bedrock + "*::foundation-model/" + profile.group(2));
+        }
+        return List.of(bedrock + getRegion() + "::foundation-model/" + modelId);
     }
 
     /**
@@ -221,6 +399,14 @@ public final class LakehouseStack extends Stack {
 
     public Function ingestion() {
         return ingestion;
+    }
+
+    public Function insights() {
+        return insights;
+    }
+
+    public CfnWorkGroup athenaWorkGroup() {
+        return athenaWorkGroup;
     }
 
     public Role sparkJobRole() {

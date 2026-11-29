@@ -31,7 +31,7 @@ import software.constructs.Construct;
 /**
  * The daily pipeline as a Standard Step Functions state machine. Input (all optional):
  * {@code {"dates": ["YYYY-MM-DD", ...], "transform": true}}. With {@code transform}, each day then runs the two Spark
- * jobs on EMR Serverless (bronze to silver, silver to gold). Without {@code dates} it ingests yesterday in Spain (the
+ * jobs on EMR Serverless (bronze to silver, silver to gold) and the insights Lambda (the day's LLM summary, #26). Without {@code dates} it ingests yesterday in Spain (the
  * ingestion Lambda default); {@code transform} defaults to false, because EMR Serverless runs only on explicit demo
  * runs (CLAUDE.md). Days run one at a time: every gold run commits to the shared dimensions (decided in #7).
  *
@@ -53,6 +53,13 @@ public final class DailyPipeline extends Construct {
     static final List<String> SLOW_RETRY_ERRORS =
             List.of("Lambda.TooManyRequestsException", "dev.spainenergy.ingestion.ports.SourceUnavailableException");
 
+    /**
+     * Only Lambda throttling is retried slowly for insights. Its handler exceptions (incomplete day, Athena or Bedrock
+     * failure) are not retried: the run fails and alerts; to redo only the summary, invoke the insights Lambda
+     * alone with the date (infra/CLAUDE.md), not the whole day with the Spark jobs (decided in #26).
+     */
+    static final List<String> INSIGHTS_SLOW_RETRY_ERRORS = List.of("Lambda.TooManyRequestsException");
+
     static final String INVALID_INPUT = "InvalidInput";
 
     /** Service integration path; the ARN takes the stack partition, as the CDK task constructs do. */
@@ -71,9 +78,16 @@ public final class DailyPipeline extends Construct {
     private final StateMachine stateMachine;
 
     public DailyPipeline(
-            Construct scope, String id, IFunction ingestion, IQueue failures, SparkJobs sparkJobs, IBucket lake) {
+            Construct scope,
+            String id,
+            IFunction ingestion,
+            IFunction insights,
+            IQueue failures,
+            SparkJobs sparkJobs,
+            IBucket lake) {
         super(scope, id);
         Objects.requireNonNull(ingestion, "ingestion");
+        Objects.requireNonNull(insights, "insights");
         Objects.requireNonNull(failures, "failures");
         Objects.requireNonNull(sparkJobs, "sparkJobs");
         Objects.requireNonNull(lake, "lake");
@@ -122,7 +136,23 @@ public final class DailyPipeline extends Construct {
                 lakeRoot);
         CustomState silverToGold = sparkJob(
                 "SilverToGold", "dev.spainenergy.sparkjobs.SilverToGoldJob", "silver-to-gold", "", sparkJobs, lakeRoot);
-        Chain transform = bronzeToSilver.next(silverToGold);
+        // The summary stores no gold snapshot id, so every gold run for a day re-runs its summary (decided in #12).
+        // The date is the Spanish day the ingestion resolved, never a UTC date; the same date overwrites the same key.
+        LambdaInvoke summarize = LambdaInvoke.Builder.create(this, "Insights")
+                .comment("Write the day's LLM summary from gold (same key on re-runs)")
+                .lambdaFunction(insights)
+                .payload(TaskInput.fromObject(Map.of("date", JsonPath.stringAt("$.ingestion.date"))))
+                .payloadResponseOnly(true)
+                .retryOnServiceExceptions(true)
+                .resultPath("$.insights")
+                .build();
+        summarize.addRetry(RetryProps.builder()
+                .errors(INSIGHTS_SLOW_RETRY_ERRORS)
+                .interval(Duration.seconds(30))
+                .maxAttempts(3)
+                .backoffRate(2)
+                .build());
+        Chain transform = bronzeToSilver.next(silverToGold).next(summarize);
         Pass skipTransform = Pass.Builder.create(this, "SkipTransform").build();
         Choice transformRequested = Choice.Builder.create(this, "TransformRequested")
                 .build()

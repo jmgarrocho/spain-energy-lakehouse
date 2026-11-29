@@ -12,7 +12,8 @@ import software.amazon.awscdk.StackProps;
  * CDK entry point. Required context: {@code alertEmail} (e.g. {@code cdk deploy --all -c alertEmail=<your email>}).
  * Optional context: {@code ingestionJar}, the shaded ingestion jar (default: the one {@code mvn package} builds for
  * the project version); {@code sparkJobsJar}, the shaded Spark jobs jar (default: the {@code -all} jar of {@code
- * spark-jobs}).
+ * spark-jobs}); {@code insightsJar}, the shaded insights jar; {@code bedrockModelId}, the Bedrock model or inference
+ * profile id of the daily summary (default {@link LakehouseStack#DEFAULT_BEDROCK_MODEL_ID}).
  * Account and region come from the CLI profile ({@code CDK_DEFAULT_ACCOUNT}, {@code CDK_DEFAULT_REGION}); nothing
  * account-specific is committed.
  */
@@ -21,6 +22,8 @@ public final class LakehouseApp {
     static final String ALERT_EMAIL = "alertEmail";
     static final String INGESTION_JAR = "ingestionJar";
     static final String SPARK_JOBS_JAR = "sparkJobsJar";
+    static final String INSIGHTS_JAR = "insightsJar";
+    static final String BEDROCK_MODEL_ID = "bedrockModelId";
     /** Set by exec-maven-plugin (infra/pom.xml) to {@code ${project.version}}, so no version is repeated here. */
     static final String VERSION_PROPERTY = "lakehouse.version";
 
@@ -35,7 +38,8 @@ public final class LakehouseApp {
         build(
                 app,
                 ingestionJar(context(app, INGESTION_JAR), version),
-                sparkJobsJar(context(app, SPARK_JOBS_JAR), version));
+                sparkJobsJar(context(app, SPARK_JOBS_JAR), version),
+                insightsJar(context(app, INSIGHTS_JAR), version));
         app.synth();
     }
 
@@ -57,6 +61,16 @@ public final class LakehouseApp {
      */
     static Path sparkJobsJar(String contextValue, String projectVersion) {
         return jar(contextValue, projectVersion, SPARK_JOBS_JAR, "spark-jobs", "-all");
+    }
+
+    /**
+     * The insights jar: the {@code insightsJar} context if given, else the shaded jar {@code mvn package} builds in
+     * {@code insights} for the project version.
+     *
+     * @throws IllegalArgumentException if neither is available (the app was not started through Maven)
+     */
+    static Path insightsJar(String contextValue, String projectVersion) {
+        return jar(contextValue, projectVersion, INSIGHTS_JAR, "insights", "");
     }
 
     private static Path jar(
@@ -82,13 +96,16 @@ public final class LakehouseApp {
      *
      * @throws IllegalArgumentException if the {@code alertEmail} context is missing or blank, or a jar is missing
      */
-    public static Stacks build(App app, Path ingestionJar, Path sparkJobsJar) {
+    public static Stacks build(App app, Path ingestionJar, Path sparkJobsJar, Path insightsJar) {
         Objects.requireNonNull(app, "app");
         Objects.requireNonNull(ingestionJar, "ingestionJar");
         Objects.requireNonNull(sparkJobsJar, "sparkJobsJar");
+        Objects.requireNonNull(insightsJar, "insightsJar");
         String email = alertEmail(app);
         requireJar("Ingestion", ingestionJar);
         requireJar("Spark jobs", sparkJobsJar);
+        requireJar("Insights", insightsJar);
+        String modelId = bedrockModelId(app);
         StackProps props = StackProps.builder().env(targetEnvironment()).build();
         // The budget has no assets, so it deploys with the CLI credentials and needs no `cdk bootstrap`:
         // it can exist before any other deploy, the CDKToolkit bootstrap stack included.
@@ -98,7 +115,13 @@ public final class LakehouseApp {
                 .synthesizer(new CliCredentialsStackSynthesizer())
                 .build();
         BudgetStack budget = new BudgetStack(app, "LakehouseBudget", budgetProps, email);
-        LakehouseStack lakehouse = new LakehouseStack(app, "Lakehouse", props, email, ingestionJar, sparkJobsJar);
+        LakehouseStack lakehouse = new LakehouseStack(
+                app,
+                "Lakehouse",
+                props,
+                email,
+                new LakehouseStack.Jars(ingestionJar, sparkJobsJar, insightsJar),
+                modelId);
         lakehouse.addStackDependency(budget);
         return new Stacks(budget, lakehouse);
     }
@@ -107,6 +130,28 @@ public final class LakehouseApp {
         if (!Files.isRegularFile(jar)) {
             throw new IllegalArgumentException(name + " jar not found at " + jar + ": run `mvn -B package` first");
         }
+    }
+
+    /**
+     * The {@code bedrockModelId} context, or {@link LakehouseStack#DEFAULT_BEDROCK_MODEL_ID} when absent or blank.
+     * Only a model id or a system inference profile id is accepted: an ARN would give a malformed IAM resource that
+     * only fails (AccessDenied) on the paid demo run, after the Spark jobs (decided in #26).
+     *
+     * @throws IllegalArgumentException if the value is an ARN or contains {@code /}
+     */
+    private static String bedrockModelId(App app) {
+        String value = context(app, BEDROCK_MODEL_ID);
+        if (value == null || value.isBlank()) {
+            return LakehouseStack.DEFAULT_BEDROCK_MODEL_ID;
+        }
+        String id = value.strip();
+        if (id.startsWith("arn:") || id.contains("/")) {
+            throw new IllegalArgumentException("Context value '" + BEDROCK_MODEL_ID + "' must be a Bedrock model id or"
+                    + " system inference profile id (e.g. " + LakehouseStack.DEFAULT_BEDROCK_MODEL_ID
+                    + "), not an ARN: "
+                    + id);
+        }
+        return id;
     }
 
     private static String alertEmail(App app) {

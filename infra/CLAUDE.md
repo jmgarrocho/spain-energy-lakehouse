@@ -5,11 +5,15 @@ Two stacks, built by `LakehouseApp`:
 - `Lakehouse` (depends on the budget stack, so `cdk deploy --all` creates the budget first): S3 lake bucket
   (`bronze/`, `silver/`, `gold/`), Glue databases `silver` and `gold`, ingestion Lambda, the `DailyPipeline`
   state machine, the Spark jobs (`SparkJobs`: EMR Serverless application, the `spark-jobs` `-all` jar as an S3 asset,
-  `SparkJobRole`), daily EventBridge Scheduler schedule, SQS failure queue, alarm and SNS email topic.
+  `SparkJobRole`), the insights Lambda and the Athena workgroup `lakehouse` (#26), daily EventBridge Scheduler
+  schedule, SQS failure queue, alarm and SNS email topic.
 
 Rules:
 - Required context `alertEmail` (`-c alertEmail=<email>`); never commit it, an account id or a region.
-  Optional `ingestionJar` / `sparkJobsJar`: default to the jars `mvn -B package` builds for the project version.
+  Optional `ingestionJar` / `sparkJobsJar` / `insightsJar`: default to the jars `mvn -B package` builds for the
+  project version. Optional `bedrockModelId` (default `eu.anthropic.claude-haiku-4-5-20251001-v1:0`, the EU Claude
+  Haiku 4.5 inference profile; unverified until the demo run). It must be a model id or a system inference profile
+  id: an ARN or a value with `/` fails synth (decided in #26).
   Account and region come from the CLI profile (`CDK_DEFAULT_ACCOUNT`, `CDK_DEFAULT_REGION`).
 - Cost: no VPC on Lambdas, every log group `RetentionDays.ONE_WEEK`, no Glue jobs, no MWAA. Tests enforce the first two.
 - IAM: explicit `PolicyStatement`s, no `grantReadWrite`-style helpers that add extra actions; the Spark role never
@@ -21,6 +25,16 @@ Rules:
   `transform` defaults to false (EMR Serverless only for demo runs). With `transform: true` each day runs
   `BronzeToSilver` then `SilverToGold` (`startJobRun.sync`, #10) for the date the ingestion resolved; a failed or
   timed-out job run (`ExecutionTimeoutMinutes` 30) fails the execution and sends the alert, with no retry.
+  Then `Insights` (#26) invokes the insights Lambda with `{"date": <the date the ingestion resolved>}`, so every gold
+  run re-writes the day's summary (it stores no gold snapshot, decided in #12). Days without `transform` (the daily
+  schedule) never run it: gold was not refreshed. Retries: the CDK default retrier for Lambda service errors and the
+  slow one for `Lambda.TooManyRequestsException` only; a handler exception (incomplete day, Athena, Bedrock) fails
+  the execution and sends the alert.
+  To redo only the summary after such a failure (e.g. Bedrock throttling once both Spark jobs have run), do not re-run
+  the day with `transform`: invoke the insights Lambda alone (ask first; it is an `aws` command and calls Bedrock):
+  `aws lambda invoke --function-name <InsightsFunction name> --payload '{"date": "YYYY-MM-DD"}'
+  --cli-binary-format raw-in-base64-out out.json`. It is idempotent: same date, same key, only the Bedrock call is
+  billed (decided in #26).
   Two executions are not prevented from overlapping (accepted in #10; transform runs are manual demo runs). Two
   gold runs that overlap fail a dimension commit and send the alert. But an `Ingest` that overwrites a day's
   bronze while another execution's `BronzeToSilver` reads that day can succeed silently, with an audit hash that
@@ -40,16 +54,29 @@ Rules:
   auto-start, auto-stop after 1 idle minute, maximum capacity 4 vCPU / 16 GB. Jobs: driver plus one executor,
   1 vCPU and 3 GB each (4 GB workers). No free tier: a demo day costs a few cents (unverified). Job logs stay in EMR
   managed storage (no CloudWatch). Iceberg 1.12.0 ships in the jar (ADR-004).
+- Insights (#26): `InsightsFunction`, Java 21, ARM64, no VPC, 512 MB, 3 min timeout (~60 s Athena + ~60 s Bedrock
+  worst case, #12), async retries 0, `InsightsLogs` 7 days. Env `BUCKET_NAME`, `ATHENA_WORKGROUP` and
+  `BEDROCK_MODEL_ID`; no `ATHENA_OUTPUT_LOCATION`. IAM: the four Athena query actions on the workgroup, Glue
+  `GetDatabase`/`GetTable` on `gold` only, S3 `GetObject` on `gold/*`, read/write on `athena-results/*`,
+  `ListBucket` on those two prefixes, `GetBucketLocation`, `PutObject` on `insights/daily_summary/*`, and
+  `bedrock:InvokeModel` on the inference profile in the stack region plus its foundation model in any region (the
+  profile routes across EU regions); a plain model id gets only the foundation model in the stack region. The
+  Athena/Iceberg permission set is unverified until the demo run: an AccessDenied names the missing action. Left out
+  on purpose: `s3:ListMultipartUploadParts` and `s3:ListBucketMultipartUploads` (in the AWS example; a one-day result
+  is never multipart). Add them if an AccessDenied names them, or in #13 for large results (decided in #26).
+- Athena workgroup `lakehouse` (#26): settings enforced, results in `s3://<bucket>/athena-results/` (SSE-S3,
+  expired after 7 days by a bucket lifecycle rule), 1 GB scanned per query at most, no CloudWatch metrics,
+  `RecursiveDeleteOption` so a stack deletion removes it with its query history. #13 runs its queries here.
 - Feature flags in `cdk.json`: only the `cdk init` recommended flags for the services in use (core, S3, IAM, Lambda,
   SNS subscriptions, CloudWatch actions, and from #9 Events and Step Functions), decided in #5. #10 (EMR Serverless
-  L1, S3 assets) needed none: `cdk flags` lists no unconfigured flag for them. **When a story adds a service (Step Functions, EMR, ...),
+  L1, S3 assets) and #26 (Athena L1) needed none: `cdk flags` lists no unconfigured flag for them. **When a story adds a service (Step Functions, EMR, ...),
   add its recommended flags before its first deploy**: list them with `cdk flags --unstable=flags`.
 - Jars are reproducible (`project.build.outputTimestamp` in the parent pom, #10): an unchanged build gives the same
   asset hashes, so `cdk diff` only shows real changes and a deploy uploads nothing new.
 - Tests: `assertions.Template` on the synthesized stacks, a dummy jar as the Lambda asset, and the `cdk.json` flags
   loaded into the test `App`. Needs Node.js (JSII).
 
-Commands (from `infra/`, after `mvn -B package` at the root so the ingestion and Spark jobs jars exist):
+Commands (from `infra/`, after `mvn -B package` at the root so the ingestion, Spark jobs and insights jars exist):
 - `cdk synth -c alertEmail=<email>`; `cdk diff -c alertEmail=<email>`
 - Deploy order (every step is a deploy: ask the human first):
   1. `cdk deploy LakehouseBudget -c alertEmail=<email>`: `CliCredentialsStackSynthesizer`, no bootstrap needed,
@@ -79,6 +106,11 @@ Commands (from `infra/`, after `mvn -B package` at the root so the ingestion and
   gold audit row's `source_snapshot_id` must equal the second silver audit row's `snapshot_id` (`gold.md`,
   lineage). Then update the execution timeout guide above with the real job times. This first run is the only check of the unverified points: S3 and Glue reachable
   without a VPC, Iceberg's AWS SDK next to EMR's (ADR-004), and the job sizes.
+  Before this run, enable Bedrock model access for the model of `bedrockModelId` once in the account (console;
+  Anthropic models may ask for a use-case form, unverified). After each run, check that
+  `insights/daily_summary/local_date=2026-10-25/summary.json` exists with `facts.hours_in_day = 25` and that the
+  second run replaced it (same key, a newer `LastModified`); read the `Insights` log for `unverified_numbers`
+  warnings and the `to_iso8601` offset check of `insights/CLAUDE.md`.
   If the first job fails with AccessDenied on the Glue database `default` (EMR may back Spark's session catalog
   with Glue, unverified; the jobs only use the `lake` catalog), add
   `--conf spark.sql.catalogImplementation=in-memory` to `SPARK_SUBMIT_SIZES` and deploy again; do not grant the
