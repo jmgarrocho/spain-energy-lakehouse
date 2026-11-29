@@ -115,10 +115,11 @@ class BudgetAndConfigTest {
         Path dir = Files.createTempDirectory(tempDir, "missing");
         Path jar = dummyJar(dir);
         Path sparkJar = dummySparkJar(dir);
+        Path insightsJar = InfraFixtures.dummyInsightsJar(dir);
         App app = new App();
 
         IllegalArgumentException e =
-                assertThrows(IllegalArgumentException.class, () -> LakehouseApp.build(app, jar, sparkJar));
+                assertThrows(IllegalArgumentException.class, () -> LakehouseApp.build(app, jar, sparkJar, insightsJar));
         assertTrue(e.getMessage().contains("alertEmail"), "message must name alertEmail: " + e.getMessage());
     }
 
@@ -127,10 +128,11 @@ class BudgetAndConfigTest {
         Path dir = Files.createTempDirectory(tempDir, "blank");
         Path jar = dummyJar(dir);
         Path sparkJar = dummySparkJar(dir);
+        Path insightsJar = InfraFixtures.dummyInsightsJar(dir);
         App app = InfraFixtures.appWithContext(Map.of("alertEmail", "   "));
 
         IllegalArgumentException e =
-                assertThrows(IllegalArgumentException.class, () -> LakehouseApp.build(app, jar, sparkJar));
+                assertThrows(IllegalArgumentException.class, () -> LakehouseApp.build(app, jar, sparkJar, insightsJar));
         assertTrue(e.getMessage().contains("alertEmail"), "message must name alertEmail: " + e.getMessage());
     }
 

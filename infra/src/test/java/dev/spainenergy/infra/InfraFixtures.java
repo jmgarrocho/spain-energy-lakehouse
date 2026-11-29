@@ -39,6 +39,14 @@ final class InfraFixtures {
         return zip(dir.resolve("spark-jobs-dummy-all.jar"), "dev/spainenergy/sparkjobs/placeholder.txt", "spark");
     }
 
+    /**
+     * A tiny valid jar standing in for the shaded {@code insights-<version>.jar} (#26). Its content differs from the
+     * other dummies so its Lambda asset gets its own hash.
+     */
+    static Path dummyInsightsJar(Path dir) throws IOException {
+        return zip(dir.resolve("insights-dummy.jar"), "dev/spainenergy/insights/placeholder.txt", "insights");
+    }
+
     private static Path zip(Path jar, String entry, String content) throws IOException {
         try (OutputStream out = Files.newOutputStream(jar);
                 ZipOutputStream zip = new ZipOutputStream(out)) {
@@ -76,7 +84,12 @@ final class InfraFixtures {
     }
 
     static LakehouseApp.Stacks synth(Path tempDir) throws IOException {
-        return LakehouseApp.build(appWithAlertEmail(), dummyJar(tempDir), dummySparkJar(tempDir));
+        return synth(appWithAlertEmail(), tempDir);
+    }
+
+    /** Synthesizes the app with the three dummy jars written to {@code dir}. */
+    static LakehouseApp.Stacks synth(App app, Path dir) throws IOException {
+        return LakehouseApp.build(app, dummyJar(dir), dummySparkJar(dir), dummyInsightsJar(dir));
     }
 
     // ---------------------------------------------------------------- template navigation
@@ -103,6 +116,18 @@ final class InfraFixtures {
             }
         });
         assertEquals(1, ids.size(), "expected exactly one IngestionHandler Lambda but found " + ids);
+        return ids.get(0);
+    }
+
+    /** Logical id of the insights Lambda (#26): the only function whose handler is the InsightsHandler. */
+    static String insightsFunctionId(Template template) {
+        List<String> ids = new ArrayList<>();
+        template.findResources("AWS::Lambda::Function").forEach((id, res) -> {
+            if (String.valueOf(props(res).get("Handler")).contains("InsightsHandler")) {
+                ids.add(id);
+            }
+        });
+        assertEquals(1, ids.size(), "expected exactly one InsightsHandler Lambda but found " + ids);
         return ids.get(0);
     }
 

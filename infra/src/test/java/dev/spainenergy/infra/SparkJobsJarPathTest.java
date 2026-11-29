@@ -51,7 +51,11 @@ class SparkJobsJarPathTest {
 
         IllegalArgumentException e = assertThrows(
                 IllegalArgumentException.class,
-                () -> LakehouseApp.build(InfraFixtures.appWithAlertEmail(), ingestionJar, missing));
+                () -> LakehouseApp.build(
+                        InfraFixtures.appWithAlertEmail(),
+                        ingestionJar,
+                        missing,
+                        InfraFixtures.dummyInsightsJar(tempDir)));
         assertTrue(
                 e.getMessage().contains("sparkJobsJar") || e.getMessage().contains(missing.toString()),
                 "the message must name the context key or the missing path: " + e.getMessage());
@@ -63,12 +67,17 @@ class SparkJobsJarPathTest {
         Path b = Files.createDirectories(tempDir.resolve("b"));
         Path otherSparkJar = InfraFixtures.dummyJar(b); // different content from dummySparkJar
 
+        Path insightsJar = InfraFixtures.dummyInsightsJar(a);
+
         String keyA = InfraFixtures.sparkJarKey(LakehouseApp.build(
-                        InfraFixtures.appWithAlertEmail(), InfraFixtures.dummyJar(a), InfraFixtures.dummySparkJar(a))
+                        InfraFixtures.appWithAlertEmail(),
+                        InfraFixtures.dummyJar(a),
+                        InfraFixtures.dummySparkJar(a),
+                        insightsJar)
                 .lakehouse());
-        String keyB = InfraFixtures.sparkJarKey(
-                LakehouseApp.build(InfraFixtures.appWithAlertEmail(), InfraFixtures.dummyJar(a), otherSparkJar)
-                        .lakehouse());
+        String keyB = InfraFixtures.sparkJarKey(LakehouseApp.build(
+                        InfraFixtures.appWithAlertEmail(), InfraFixtures.dummyJar(a), otherSparkJar, insightsJar)
+                .lakehouse());
 
         assertNotEquals(keyA, keyB, "a different Spark jar must produce a different asset");
     }

@@ -2,6 +2,7 @@ package dev.spainenergy.infra;
 
 import static dev.spainenergy.infra.AslSimulator.json;
 import static dev.spainenergy.infra.InfraFixtures.ingestionFunctionId;
+import static dev.spainenergy.infra.InfraFixtures.insightsFunctionId;
 import static dev.spainenergy.infra.InfraFixtures.onlyLogicalId;
 import static dev.spainenergy.infra.InfraFixtures.props;
 import static dev.spainenergy.infra.InfraFixtures.render;
@@ -67,6 +68,7 @@ class DailyPipelineTest {
 
     private static Template template;
     private static String functionArn;
+    private static String insightsArn;
     private static Map<String, Object> asl;
     private static Map<String, Object> ingestionTask;
 
@@ -74,6 +76,7 @@ class DailyPipelineTest {
     static void synth() throws IOException {
         template = Template.fromStack(InfraFixtures.synth(tempDir).lakehouse());
         functionArn = "${" + ingestionFunctionId(template) + ".Arn}";
+        insightsArn = "${" + insightsFunctionId(template) + ".Arn}";
         asl = StateMachineFixtures.definition(template);
         ingestionTask = onlyIngestionTask(asl, functionArn);
     }
@@ -98,7 +101,9 @@ class DailyPipelineTest {
     }
 
     private static Outcome run(Object input) {
-        return new AslSimulator(asl, functionArn, DailyPipelineTest::fakeIngestion).run(input);
+        return new AslSimulator(asl, functionArn, DailyPipelineTest::fakeIngestion)
+                .withLambda(insightsArn, InsightsPipelineTest::fakeInsights)
+                .run(input);
     }
 
     private static Outcome runFailingWith(Object input, String errorType, int failures) {
@@ -109,6 +114,7 @@ class DailyPipelineTest {
                     }
                     return fakeIngestion(payload);
                 })
+                .withLambda(insightsArn, InsightsPipelineTest::fakeInsights)
                 .run(input);
     }
 
@@ -412,11 +418,14 @@ class DailyPipelineTest {
     }
 
     @Test
-    void everyTaskIsTheIngestionLambdaOrAnEmrServerlessJobRun() {
-        // #10 replaced the transform placeholder with EMR Serverless jobs (see TransformJobsTest).
+    void everyTaskIsTheIngestionLambdaAnEmrServerlessJobRunOrTheInsightsLambda() {
+        // #10 replaced the transform placeholder with EMR Serverless jobs (see TransformJobsTest); #26 added
+        // the insights Lambda after gold (see InsightsPipelineTest).
         for (Map<String, Object> task : statesOfType(asl, "Task")) {
             assertTrue(
-                    invokesFunction(task, functionArn) || AslSimulator.isStartJobRunSync(task.get("Resource")),
+                    invokesFunction(task, functionArn)
+                            || AslSimulator.isStartJobRunSync(task.get("Resource"))
+                            || invokesFunction(task, insightsArn),
                     "unexpected Task: " + task);
         }
     }

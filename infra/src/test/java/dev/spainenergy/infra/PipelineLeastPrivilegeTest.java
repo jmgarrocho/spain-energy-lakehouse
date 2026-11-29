@@ -2,6 +2,7 @@ package dev.spainenergy.infra;
 
 import static dev.spainenergy.infra.InfraFixtures.grantsOf;
 import static dev.spainenergy.infra.InfraFixtures.ingestionFunctionId;
+import static dev.spainenergy.infra.InfraFixtures.insightsFunctionId;
 import static dev.spainenergy.infra.InfraFixtures.onlyLogicalId;
 import static dev.spainenergy.infra.InfraFixtures.props;
 import static dev.spainenergy.infra.InfraFixtures.render;
@@ -34,6 +35,7 @@ class PipelineLeastPrivilegeTest {
 
     private static Template template;
     private static String functionArn;
+    private static String insightsArn;
     private static String stateMachineArnRef;
     private static String queueArn;
 
@@ -41,6 +43,7 @@ class PipelineLeastPrivilegeTest {
     static void synth() throws IOException {
         template = Template.fromStack(InfraFixtures.synth(tempDir).lakehouse());
         functionArn = "${" + ingestionFunctionId(template) + ".Arn}";
+        insightsArn = "${" + insightsFunctionId(template) + ".Arn}";
         stateMachineArnRef = "${" + stateMachineId(template) + "}";
         queueArn = "${" + onlyLogicalId(template, "AWS::SQS::Queue") + ".Arn}";
     }
@@ -65,7 +68,7 @@ class PipelineLeastPrivilegeTest {
 
     // Since #10 the role also runs the EMR Serverless jobs: the full allow-list is in EmrJobsLeastPrivilegeTest.
     @Test
-    void stateMachineRoleMayOnlyInvokeTheIngestionLambda() {
+    void stateMachineRoleMayOnlyInvokeTheIngestionAndInsightsLambdas() {
         String roleId = roleIdFromArn(stateMachineProps(template).get("RoleArn"));
         List<Grant> grants = grantsOf(template, roleId).stream()
                 .filter(g -> g.isService("lambda"))
@@ -76,11 +79,20 @@ class PipelineLeastPrivilegeTest {
                         .anyMatch(g -> g.action().equals("lambda:InvokeFunction")
                                 && g.resource().equals(functionArn)),
                 "the state machine must be able to invoke the ingestion Lambda");
+        // #26: the Insights step after gold.
+        assertTrue(
+                grants.stream()
+                        .anyMatch(g -> g.action().equals("lambda:InvokeFunction")
+                                && g.resource().equals(insightsArn)),
+                "the state machine must be able to invoke the insights Lambda");
         for (Grant g : grants) {
             assertEquals("lambda:InvokeFunction", g.action(), "unexpected state machine Lambda permission: " + g);
             assertTrue(
-                    g.resource().equals(functionArn) || g.resource().equals(functionArn + ":*"),
-                    "the state machine may only invoke the ingestion Lambda (and its versions): " + g);
+                    g.resource().equals(functionArn)
+                            || g.resource().equals(functionArn + ":*")
+                            || g.resource().equals(insightsArn)
+                            || g.resource().equals(insightsArn + ":*"),
+                    "the state machine may only invoke the ingestion and insights Lambdas (and versions): " + g);
         }
         assertTrue(managedPolicies(roleId).isEmpty(), "no managed policies on the state machine role");
     }

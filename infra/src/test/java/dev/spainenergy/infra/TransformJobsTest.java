@@ -2,6 +2,7 @@ package dev.spainenergy.infra;
 
 import static dev.spainenergy.infra.AslSimulator.json;
 import static dev.spainenergy.infra.InfraFixtures.ingestionFunctionId;
+import static dev.spainenergy.infra.InfraFixtures.insightsFunctionId;
 import static dev.spainenergy.infra.InfraFixtures.onlyLogicalId;
 import static dev.spainenergy.infra.InfraFixtures.props;
 import static dev.spainenergy.infra.InfraFixtures.sparkJarBucket;
@@ -68,6 +69,7 @@ class TransformJobsTest {
     private static LakehouseStack stack;
     private static Template template;
     private static String functionArn;
+    private static String insightsArn;
     private static Map<String, Object> asl;
     private static String bucket;
 
@@ -76,6 +78,7 @@ class TransformJobsTest {
         stack = InfraFixtures.synth(tempDir).lakehouse();
         template = Template.fromStack(stack);
         functionArn = "${" + ingestionFunctionId(template) + ".Arn}";
+        insightsArn = "${" + insightsFunctionId(template) + ".Arn}";
         asl = StateMachineFixtures.definition(template);
         bucket = "s3://${" + onlyLogicalId(template, "AWS::S3::Bucket") + "}";
     }
@@ -98,7 +101,9 @@ class TransformJobsTest {
     }
 
     private static Outcome run(Object input, FakeEmrServerless emr) {
-        return new AslSimulator(asl, functionArn, TransformJobsTest::fakeIngestion, emr).run(input);
+        return new AslSimulator(asl, functionArn, TransformJobsTest::fakeIngestion, emr)
+                .withLambda(insightsArn, InsightsPipelineTest::fakeInsights)
+                .run(input);
     }
 
     /** A fake EMR Serverless where every run of {@code jobClass} fails with {@code error}, the rest succeed. */

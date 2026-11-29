@@ -56,11 +56,12 @@ Environment (production wiring in `InsightsHandler`):
 |---|---|
 | `BUCKET_NAME` | Lake bucket for the summary |
 | `ATHENA_WORKGROUP` | Athena workgroup (default `primary`) |
-| `ATHENA_OUTPUT_LOCATION` | `s3://…/` for query results; optional if the workgroup sets one |
+| `ATHENA_OUTPUT_LOCATION` | `s3://…/` for query results; optional if the workgroup sets one (CDK leaves it unset: the `lakehouse` workgroup enforces its own) |
 | `BEDROCK_MODEL_ID` | Bedrock model or inference profile id (e.g. a Claude Haiku EU profile, unverified) |
 
 Before the first real run (with #13): check that Athena returns `to_iso8601(hour_start_utc)` with an offset
 (`…Z` or `+00:00`), i.e. that it reads the column as `timestamp with time zone`. `AthenaGoldReader` parses it with
 `ISO_DATE_TIME` and fails every row otherwise (loudly; nothing is written). Kept as is, decided in #12.
 
-Not wired in CDK yet (Lambda, IAM, Step Functions step): see #26.
+Deployed by `infra` (#26): `InsightsFunction` (512 MB, 3 min timeout), run by `DailyPipeline` after `SilverToGold`
+on transform runs only. See `infra/CLAUDE.md`.

@@ -3,6 +3,7 @@ package dev.spainenergy.infra;
 import static dev.spainenergy.infra.InfraFixtures.allowStatementsOf;
 import static dev.spainenergy.infra.InfraFixtures.grantsOf;
 import static dev.spainenergy.infra.InfraFixtures.ingestionFunctionId;
+import static dev.spainenergy.infra.InfraFixtures.insightsFunctionId;
 import static dev.spainenergy.infra.InfraFixtures.onlyLogicalId;
 import static dev.spainenergy.infra.InfraFixtures.render;
 import static dev.spainenergy.infra.InfraFixtures.sparkRoleId;
@@ -43,6 +44,7 @@ class EmrJobsLeastPrivilegeTest {
     private static List<Grant> grants;
     private static String app;
     private static String functionArn;
+    private static String insightsArn;
 
     @BeforeAll
     static void synth() throws IOException {
@@ -51,6 +53,7 @@ class EmrJobsLeastPrivilegeTest {
         grants = grantsOf(template, roleId);
         app = onlyLogicalId(template, "AWS::EMRServerless::Application");
         functionArn = "${" + ingestionFunctionId(template) + ".Arn}";
+        insightsArn = "${" + insightsFunctionId(template) + ".Arn}";
     }
 
     private static boolean isApplication(String resource) {
@@ -139,6 +142,8 @@ class EmrJobsLeastPrivilegeTest {
         for (Grant g : grants) {
             boolean invokeIngestion = g.action().equals("lambda:InvokeFunction")
                     && (g.resource().equals(functionArn) || g.resource().equals(functionArn + ":*"));
+            boolean invokeInsights = g.action().equals("lambda:InvokeFunction")
+                    && (g.resource().equals(insightsArn) || g.resource().equals(insightsArn + ":*"));
             boolean startJob = g.action().equals("emr-serverless:StartJobRun") && isApplication(g.resource());
             boolean watchJob =
                     (g.action().equals("emr-serverless:GetJobRun") || g.action().equals("emr-serverless:CancelJobRun"))
@@ -146,7 +151,7 @@ class EmrJobsLeastPrivilegeTest {
             boolean passSparkRole = g.action().equals("iam:PassRole") && isSparkRole(g.resource());
             boolean syncRule = eventsActions.contains(g.action()) && isSyncRule(g.resource());
             assertTrue(
-                    invokeIngestion || startJob || watchJob || passSparkRole || syncRule,
+                    invokeIngestion || invokeInsights || startJob || watchJob || passSparkRole || syncRule,
                     "unexpected state machine permission: " + g);
         }
     }

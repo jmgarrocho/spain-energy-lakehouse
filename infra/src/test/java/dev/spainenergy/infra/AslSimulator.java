@@ -27,6 +27,12 @@ import java.util.Set;
  * whose outcome the test injects: the fake returns the finished job run, or throws {@link JobRunFailure} with the
  * error Step Functions would report (a failed, cancelled or timed-out run). Maps run their items sequentially and in
  * order.
+ *
+ * <p>Since #26 it runs more than one Lambda: besides the ingestion fake, a test registers a fake per function ARN
+ * with {@link #withLambda}. A Lambda Task is either the function ARN itself (payload response only) or
+ * {@code arn:<partition>:states:::lambda:invoke} with {@code FunctionName} and {@code Payload} (the result is then
+ * wrapped in {@code {"Payload": ..., "StatusCode": 200}}, as the optimized integration returns it). A Task on an
+ * unregistered function fails loudly.
  */
 final class AslSimulator {
 
@@ -80,7 +86,8 @@ final class AslSimulator {
 
     record Visit(int seq, String state, String type, Integer mapIndex, Object effectiveInput) {}
 
-    record LambdaCall(int seq, Integer mapIndex, Object payload) {}
+    /** One invocation attempt of a Lambda: {@code functionArn} as rendered in the definition. */
+    record LambdaCall(int seq, Integer mapIndex, Object payload, String functionArn) {}
 
     /** One {@code startJobRun.sync} attempt: the state that started it and its effective Parameters. */
     record JobRunCall(int seq, Integer mapIndex, String state, Map<String, Object> parameters) {}
@@ -94,7 +101,8 @@ final class AslSimulator {
             List<Visit> visits,
             List<LambdaCall> lambdaCalls,
             List<JobRunCall> jobRuns,
-            List<RetryEvent> retries) {
+            List<RetryEvent> retries,
+            List<LambdaCall> allLambdaCalls) {
 
         boolean succeeded() {
             return "SUCCEEDED".equals(status);
@@ -102,6 +110,13 @@ final class AslSimulator {
 
         List<Object> payloads() {
             return lambdaCalls.stream().map(LambdaCall::payload).toList();
+        }
+
+        /** Invocation attempts of one function (any registered one), in order. */
+        List<LambdaCall> callsTo(String functionArn) {
+            return allLambdaCalls.stream()
+                    .filter(c -> c.functionArn().equals(functionArn))
+                    .toList();
         }
     }
 
@@ -112,11 +127,13 @@ final class AslSimulator {
     private final String ingestionFunctionArn;
     private final FakeLambda lambda;
     private final FakeEmrServerless emr;
+    private final Map<String, FakeLambda> otherLambdas = new LinkedHashMap<>();
 
     private int seq;
     private int transitions;
     private List<Visit> visits;
     private List<LambdaCall> calls;
+    private List<LambdaCall> allCalls;
     private List<JobRunCall> jobRuns;
     private List<RetryEvent> retries;
 
@@ -132,6 +149,15 @@ final class AslSimulator {
         this.emr = emr;
     }
 
+    /** Registers a fake for another Lambda, by its ARN as rendered in the definition ({@code ${<fnId>.Arn}}). */
+    AslSimulator withLambda(String functionArn, FakeLambda fake) {
+        if (functionArn.equals(ingestionFunctionArn)) {
+            throw new IllegalArgumentException("the ingestion fake is set in the constructor");
+        }
+        otherLambdas.put(functionArn, fake);
+        return this;
+    }
+
     /** True for the EMR Serverless run-a-job (.sync) integration, with a literal or tokenized partition. */
     static boolean isStartJobRunSync(Object resource) {
         String r = String.valueOf(resource);
@@ -143,6 +169,7 @@ final class AslSimulator {
         transitions = 0;
         visits = new ArrayList<>();
         calls = new ArrayList<>();
+        allCalls = new ArrayList<>();
         jobRuns = new ArrayList<>();
         retries = new ArrayList<>();
         if ("JSONata".equals(definition.get("QueryLanguage"))) {
@@ -152,9 +179,9 @@ final class AslSimulator {
         context.put("Execution", new LinkedHashMap<>(Map.of("Input", copy(input), "Name", "test-execution")));
         try {
             Object output = runMachine(definition, copy(input), context);
-            return new Outcome("SUCCEEDED", null, output, visits, calls, jobRuns, retries);
+            return new Outcome("SUCCEEDED", null, output, visits, calls, jobRuns, retries, allCalls);
         } catch (StatesError e) {
-            return new Outcome("FAILED", e.error, null, visits, calls, jobRuns, retries);
+            return new Outcome("FAILED", e.error, null, visits, calls, jobRuns, retries, allCalls);
         }
     }
 
@@ -189,7 +216,7 @@ final class AslSimulator {
             "Pass",
             Set.of("Type", "Comment", "Parameters", "ResultPath", "OutputPath", "Next", "End"),
             "Task",
-            Set.of("Type", "Comment", "Resource", "Parameters", "ResultPath", "Retry", "Next", "End"),
+            Set.of("Type", "Comment", "Resource", "Parameters", "ResultSelector", "ResultPath", "Retry", "Next", "End"),
             "Map",
             Set.of(
                     "Type",
@@ -334,6 +361,9 @@ final class AslSimulator {
                         state.containsKey("Parameters") ? template(state.get("Parameters"), in, context) : in;
                 visit(name, type, context, effective);
                 result = invokeTask(name, state, effective, context);
+                if (state.containsKey("ResultSelector")) {
+                    result = template(state.get("ResultSelector"), result, context);
+                }
                 break;
             }
             case "Map": {
@@ -365,13 +395,45 @@ final class AslSimulator {
 
     private Object invokeTask(String name, Map<String, Object> state, Object effective, Map<String, Object> context) {
         String resource = String.valueOf(state.get("Resource"));
-        if (resource.equals(ingestionFunctionArn) || resource.startsWith(ingestionFunctionArn + ":")) {
-            return callLambda(effective, context);
+        if (resource.startsWith("arn:") && resource.endsWith(":states:::lambda:invoke")) {
+            Map<String, Object> p = asMap(effective);
+            String target = lambdaArn(String.valueOf(p.get("FunctionName")));
+            if (target == null) {
+                throw new AssertionError("no fake Lambda registered for " + p.get("FunctionName") + " in " + name);
+            }
+            Object type = p.get("InvocationType");
+            if (type != null && !"RequestResponse".equals(type)) {
+                throw new AssertionError("unsupported InvocationType " + type + " in " + name);
+            }
+            Object payload = p.containsKey("Payload") ? p.get("Payload") : new LinkedHashMap<>();
+            Object response = callLambda(target, payload, context);
+            Map<String, Object> wrapped = new LinkedHashMap<>();
+            wrapped.put("ExecutedVersion", "$LATEST");
+            wrapped.put("Payload", response);
+            wrapped.put("StatusCode", 200);
+            return wrapped;
+        }
+        String target = lambdaArn(resource);
+        if (target != null) {
+            return callLambda(target, effective, context);
         }
         if (isStartJobRunSync(resource)) {
             return startJobRun(name, effective, context);
         }
         throw new AssertionError("unsupported Task resource " + resource);
+    }
+
+    /** The registered function ARN a resource or FunctionName refers to (also {@code <arn>:<qualifier>}), or null. */
+    private String lambdaArn(String reference) {
+        List<String> known = new ArrayList<>();
+        known.add(ingestionFunctionArn);
+        known.addAll(otherLambdas.keySet());
+        for (String arn : known) {
+            if (reference.equals(arn) || reference.startsWith(arn + ":")) {
+                return arn;
+            }
+        }
+        return null;
     }
 
     private Object startJobRun(String name, Object parameters, Map<String, Object> context) {
@@ -384,10 +446,16 @@ final class AslSimulator {
         }
     }
 
-    private Object callLambda(Object payload, Map<String, Object> context) {
-        calls.add(new LambdaCall(seq++, mapIndex(context), copy(payload)));
+    private Object callLambda(String functionArn, Object payload, Map<String, Object> context) {
+        LambdaCall call = new LambdaCall(seq++, mapIndex(context), copy(payload), functionArn);
+        allCalls.add(call);
+        boolean ingestion = functionArn.equals(ingestionFunctionArn);
+        if (ingestion) {
+            calls.add(call); // lambdaCalls() keeps its pre-#26 meaning: the ingestion attempts
+        }
+        FakeLambda fake = ingestion ? lambda : otherLambdas.get(functionArn);
         try {
-            return copy(lambda.handle(copy(payload)));
+            return copy(fake.handle(copy(payload)));
         } catch (LambdaFailure f) {
             throw new StatesError(f.errorType, "{\"errorType\":\"" + f.errorType + "\"}");
         }
