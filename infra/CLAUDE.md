@@ -67,6 +67,18 @@ Rules:
 - Athena workgroup `lakehouse` (#26): settings enforced, results in `s3://<bucket>/athena-results/` (SSE-S3,
   expired after 7 days by a bucket lifecycle rule), 1 GB scanned per query at most, no CloudWatch metrics,
   `RecursiveDeleteOption` so a stack deletion removes it with its query history. #13 runs its queries here.
+- Athena example queries (#13): one saved query (`AWS::Athena::NamedQuery`, free) per `.sql` file in
+  `src/main/resources/athena/`, in workgroup `lakehouse` and database `gold`; name = file name, description = the
+  file's first `--` line. `AthenaQueries` lists the folder (from `target/classes` only, not from a jar: decided in
+  #13), so adding or removing a file needs no code change; a non-`.sql` file, an empty file or a missing
+  description fails synth; hidden files (`.DS_Store`) are skipped (decided in #13). Every query that reads the fact
+  or the view filters on `date_key` (partition pruning; a test checks it); only lineage and `$files` do not. The SQL is only
+  checked as text: it first runs at the demo run (unverified until then).
+  `create_view_demand_hourly_wide` creates the view `gold.demand_hourly_wide` (`docs/model/gold.md`). It is not
+  managed by CDK: run that saved query once by hand after the first gold run (console, your own credentials: an
+  Athena view is a table in the Glue `gold` database). `daily_profile` and `forecast_error_by_day` need it. The
+  `gold` database is `RETAIN`, so the view survives a stack deletion: `DROP VIEW gold.demand_hourly_wide` before
+  deleting the database by hand. Re-run the DDL after changing it (it is `CREATE OR REPLACE`).
 - Feature flags in `cdk.json`: only the `cdk init` recommended flags for the services in use (core, S3, IAM, Lambda,
   SNS subscriptions, CloudWatch actions, and from #9 Events and Step Functions), decided in #5. #10 (EMR Serverless
   L1, S3 assets) and #26 (Athena L1) needed none: `cdk flags` lists no unconfigured flag for them. **When a story adds a service (Step Functions, EMR, ...),
@@ -98,9 +110,9 @@ Commands (from `infra/`, after `mvn -B package` at the root so the ingestion, Sp
     REE serves every series for every hour of that day, and the fact is never padded);
   - `dim_date` has 1 row with `hours_in_day = 25`, `dim_series` has 4 rows, and `silver.ree_demand` has 1200 rows
     for the day (300 x 4);
-  - `SELECT count(*) FROM <table>.files` shows 1 data file per day in `silver.ree_demand` and
-    `gold.fact_demand_hourly`. Locally, AQE coalesces the default 200 shuffle partitions into one file per day
-    (measured in #10); if EMR writes more, set `spark.sql.shuffle.partitions` in `SPARK_SUBMIT_SIZES` (decided in #10).
+  - `SELECT count(*) FROM <table>.files` (Spark) shows 1 data file per day in `silver.ree_demand` and
+    `gold.fact_demand_hourly`; in Athena, the saved query `files_per_partition` shows it for the fact. Locally,
+    AQE coalesces the default 200 shuffle partitions into one file per day (measured in #10); if EMR writes more, set `spark.sql.shuffle.partitions` in `SPARK_SUBMIT_SIZES` (decided in #10).
   Idempotency means the same content, not only the same count. If both silver audit rows have the same
   `bronze_sha256`, the fact `VERSION AS OF` the two gold snapshots must match (`EXCEPT` empty both ways). The second
   gold audit row's `source_snapshot_id` must equal the second silver audit row's `snapshot_id` (`gold.md`,
@@ -110,7 +122,14 @@ Commands (from `infra/`, after `mvn -B package` at the root so the ingestion, Sp
   Anthropic models may ask for a use-case form, unverified). After each run, check that
   `insights/daily_summary/local_date=2026-10-25/summary.json` exists with `facts.hours_in_day = 25` and that the
   second run replaced it (same key, a newer `LastModified`); read the `Insights` log for `unverified_numbers`
-  warnings and the `to_iso8601` offset check of `insights/CLAUDE.md`.
+  warnings and the `to_iso8601` offset check of `insights/CLAUDE.md` (saved query `timestamp_offset_check`).
+  Then run the saved query `create_view_demand_hourly_wide` once, and every other saved query: `daily_profile` must
+  return 25 rows with hour 2 twice (offsets 120 then 60). A syntax or type error there is fixed in the `.sql` file
+  and deployed again (#13). Run `timestamp_offset_check` before the view DDL: its `athena_type` shows the real type
+  of `hour_start_utc`. If `CREATE VIEW` fails on that type (a view is a Glue table with Hive types, and a
+  `timestamp with time zone` column may be refused, unverified), select `CAST(f.hour_start_utc AS timestamp(3)) AS
+  hour_start_utc` in the view (UTC wall time, same column name), in the `SELECT` and the `GROUP BY`, and deploy
+  again (decided in #13).
   If the first job fails with AccessDenied on the Glue database `default` (EMR may back Spark's session catalog
   with Glue, unverified; the jobs only use the `lake` catalog), add
   `--conf spark.sql.catalogImplementation=in-memory` to `SPARK_SUBMIT_SIZES` and deploy again; do not grant the

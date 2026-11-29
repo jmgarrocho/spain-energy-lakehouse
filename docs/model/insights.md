@@ -1,7 +1,7 @@
 # Insights outputs
 
 Files written to the lake bucket by the `insights` Lambda. They are not Iceberg tables: they are small JSON
-documents, one per day. An Athena table over them is not defined yet (#13).
+documents, one per day. An Athena table over them is not planned yet.
 
 ## `insights/daily_summary`
 

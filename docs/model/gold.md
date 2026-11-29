@@ -8,18 +8,20 @@ created by CDK (#5), never by the job. Design decisions: [ADR-002](../adr/0002-g
 dim_date (date_key) ──< fact_demand_hourly >── dim_series (series_key)
 ```
 
-All timestamps are UTC, stored as Iceberg `timestamptz` (Spark `TIMESTAMP`); Athena engine v3 reads them as
-`timestamp(6) with time zone` (unverified, checked in #13).
+All timestamps are UTC, stored as Iceberg `timestamptz` (Spark `TIMESTAMP`); Athena reads Iceberg `timestamptz` as a
+timestamp with time zone at millisecond precision (https://docs.aws.amazon.com/athena/latest/ug/querying-iceberg.html).
+The exact type name is (unverified): checked at the demo run with the saved query `timestamp_offset_check` (#13).
 
 ## `gold.fact_demand_hourly`
 
 **Grain:** one row per series and UTC hour.
 **Keys:** `(hour_start_utc, series_key)`, unique; the job merges on them.
 **Partitioning:** `date_key` (identity; one Spanish day per partition, so a re-run touches one partition).
-Queries should filter on `date_key` or join `dim_date`: a filter on `hour_start_utc` alone does not prune partitions.
-Daily partitions are small (~96 rows); at ~35,000 rows a year that is accepted. Revisit in #13 if Athena scans show
-small-file cost: Iceberg partition evolution changes the spec without rewriting data
-(https://iceberg.apache.org/docs/latest/evolution/#partition-evolution).
+Queries should filter on `date_key` (a literal or a range): a filter on `hour_start_utc` alone does not prune
+partitions, and a filter on `dim_date` columns alone may not (join-based pruning in Athena is unverified).
+Daily partitions are small (~96 rows); at ~35,000 rows a year that is accepted. Measured at the demo run with the
+saved Athena query `files_per_partition` (#13): if days hold many small files, Iceberg partition evolution changes
+the spec without rewriting data (https://iceberg.apache.org/docs/latest/evolution/#partition-evolution).
 
 | Column | Type | Description |
 |---|---|---|
@@ -67,6 +69,25 @@ small-file cost: Iceberg partition evolution changes the spec without rewriting 
 `series_code` equals the silver `series` value. The exact difference between `scheduled` and `total_scheduled` in
 REE is (unverified), so the names stay neutral.
 
+## View `gold.demand_hourly_wide`
+
+The fact pivoted to one row per UTC hour (#13), for people comparing series in Athena. A plain Athena view over the
+Iceberg tables (https://docs.aws.amazon.com/athena/latest/ug/querying-iceberg-table-data.html), stored in the Glue
+`gold` database. Created by running the saved query `create_view_demand_hourly_wide` once by hand, not by CDK or the
+jobs (`infra/CLAUDE.md`). Filter it on `date_key` so Athena reads one partition per day.
+
+**Grain:** one row per UTC hour with at least one series. **Key:** `hour_start_utc`.
+
+| Column | Type | Description |
+|---|---|---|
+| `hour_start_utc`, `date_key`, `local_hour`, `utc_offset_minutes` | | As in the fact |
+| `real_mw`, `scheduled_mw`, `forecasted_mw`, `total_scheduled_mw` | double | `avg_demand_mw` of each series, pivoted on `series_code` (not on `series_key`); NULL when the series has no row for the hour |
+| `forecast_error_mw` | double | `real_mw − forecasted_mw`: positive = forecast too low (sign of ADR-002 and `insights.md`) |
+| `min_interval_count` | int | Lowest `interval_count` over the series of the hour: 12 when every series present is complete |
+| `real_interval_count`, `forecasted_interval_count` | int | `interval_count` of `real` and of `forecasted`: the completeness rule of the daily summary (both 12, `insights.md`); NULL when the series has no row |
+
+A new series in `dim_series` needs a new column in the view (re-run the DDL).
+
 ## Load rules
 - One day per run. Silver is read `VERSION AS OF` the snapshot of the day's latest audited silver load (latest
   `silver.load_audit` row for `silver.ree_demand` and the day), not silver's current snapshot, which may come from
@@ -98,6 +119,11 @@ REE is (unverified), so the names stay neutral.
   `max_demand_mw` and `interval_count`. It pivots the two series in Java rather than through a wide view (ADR-002)
   and fails unless both series have one row per hour of the day with `interval_count = 12`. Output:
   [insights.md](insights.md).
+
+- **Athena example queries (#13):** saved queries in the `lakehouse` workgroup (`infra/src/main/resources/athena/`):
+  the view DDL, a daily profile in local time, forecast error per day (MAE, WAPE, bias as in `insights.md`, but an
+  incomplete day is reported, not rejected), weekday vs weekend demand through `dim_date`, the lineage join below,
+  data files per partition and the `to_iso8601` offset check.
 
 ## Lineage
 Each successful run appends one row to [`silver.load_audit`](silver.md#silverload_audit) with

@@ -35,3 +35,8 @@ Docs: https://iceberg.apache.org/docs/latest/spark-writes/#merge-into, https://i
 - Daily `date_key` partitions are small (~96 rows); revisit in #13 if Athena scans show small-file cost, using
   partition evolution (https://iceberg.apache.org/docs/latest/evolution/#partition-evolution).
 - Revisit if a consumer needs many cross-series measures at once (then materialise the wide form in gold).
+
+## Update 2026-11-29 (#13)
+The decision is unchanged. The wide view `gold.demand_hourly_wide` (#13) is for people querying Athena; insights
+pivots in Java (decided in #12). Small files are measured at the demo run with the saved query `files_per_partition`
+before any partition evolution (`docs/model/gold.md`).
