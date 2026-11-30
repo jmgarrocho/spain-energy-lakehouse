@@ -3,6 +3,7 @@ package dev.spainenergy.infra;
 import static dev.spainenergy.infra.InfraFixtures.ALERT_EMAIL;
 import static dev.spainenergy.infra.InfraFixtures.dummyJar;
 import static dev.spainenergy.infra.InfraFixtures.dummySparkJar;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -21,7 +22,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import software.amazon.awscdk.App;
 import software.amazon.awscdk.Token;
-import software.amazon.awscdk.assertions.Match;
 import software.amazon.awscdk.assertions.Template;
 
 /** Criterion 6: budget first, no hard-coded secrets. */
@@ -47,60 +47,84 @@ class BudgetAndConfigTest {
     @Test
     void budgetLivesInItsOwnStack() {
         assertNotSame(stacks.budget(), stacks.lakehouse());
-        budget.resourceCountIs("AWS::Budgets::Budget", 1);
+        budget.resourceCountIs("Custom::CostBudget", 1);
+        Template.fromStack(stacks.lakehouse()).resourceCountIs("Custom::CostBudget", 0);
+    }
+
+    @Test
+    void noStackUsesTheCloudFormationBudgetType() {
+        // AWS::Budgets::Budget is missing in the project's region (ADR-005, decided in #33).
+        budget.resourceCountIs("AWS::Budgets::Budget", 0);
         Template.fromStack(stacks.lakehouse()).resourceCountIs("AWS::Budgets::Budget", 0);
     }
 
     @Test
-    void budgetStackDeploysWithoutBootstrap() {
-        // The default synthesizer adds a BootstrapVersion parameter and a CheckBootstrapVersion rule.
-        Map<String, Object> json = budget.toJSON();
-        assertFalse(
-                String.valueOf(json.get("Parameters")).contains("BootstrapVersion"),
-                "the budget stack must not require cdk bootstrap");
-        assertFalse(
-                String.valueOf(json.get("Rules")).contains("CheckBootstrapVersion"),
-                "the budget stack must not require cdk bootstrap");
-        assertTrue(
-                String.valueOf(Template.fromStack(stacks.lakehouse()).toJSON().get("Parameters"))
-                        .contains("BootstrapVersion"),
-                "sanity check: the lakehouse stack (with the Lambda asset) does use bootstrap");
+    void budgetIsCreatedUpdatedAndDeletedThroughTheBudgetsApi() {
+        Map<String, Object> props = props(onlyResource(budget, "Custom::CostBudget"));
+        assertTrue(String.valueOf(props.get("Create")).contains("CreateBudget"), "onCreate");
+        assertTrue(String.valueOf(props.get("Update")).contains("UpdateBudget"), "onUpdate");
+        assertTrue(String.valueOf(props.get("Delete")).contains("DeleteBudget"), "onDelete");
+        assertTrue(String.valueOf(props.get("Create")).contains(ALERT_EMAIL), "the alert email reaches the API call");
+        assertEquals("false", String.valueOf(props.get("InstallLatestAwsSdk")), "no SDK download at deploy time");
     }
 
     @Test
-    void testsRunWithTheFeatureFlagsOfCdkJson() {
-        assertTrue(
-                Boolean.TRUE.equals(stacks.lakehouse().getNode().tryGetContext("@aws-cdk/aws-iam:minimizePolicies")),
-                "cdk.json feature flags must reach the test App");
+    void budgetResourceMayOnlyModifyItsOwnBudget() {
+        Map<String, Object> policy = props(onlyResource(budget, "AWS::IAM::Policy"));
+        String statements = String.valueOf(policy.get("PolicyDocument"));
+        assertTrue(statements.contains("Action=budgets:ModifyBudget"), statements);
+        assertFalse(statements.contains("Resource=*"), "no wildcard resource: " + statements);
+        assertTrue(statements.contains(":budget/" + BudgetStack.BUDGET_NAME), statements);
     }
 
     @Test
     void monthlyCostBudgetOfOneUsd() {
-        budget.hasResourceProperties(
-                "AWS::Budgets::Budget",
-                Match.objectLike(Map.of(
-                        "Budget",
-                        Match.objectLike(Map.of(
-                                "BudgetType", "COST",
-                                "TimeUnit", "MONTHLY",
-                                "BudgetLimit", Map.of("Amount", 1, "Unit", "USD"))))));
+        Map<String, Object> request = BudgetStack.createBudgetParameters("acct", ALERT_EMAIL);
+        assertEquals("acct", request.get("AccountId"));
+        assertEquals(
+                Map.of(
+                        "BudgetName",
+                        BudgetStack.BUDGET_NAME,
+                        "BudgetType",
+                        "COST",
+                        "TimeUnit",
+                        "MONTHLY",
+                        "BudgetLimit",
+                        Map.of("Amount", "1", "Unit", "USD")),
+                request.get("Budget"));
     }
 
     @Test
     void emailsAlertEmailOnActualAndForecastedSpendOver100Percent() {
-        budget.hasResourceProperties(
-                "AWS::Budgets::Budget",
-                Match.objectLike(Map.of(
-                        "NotificationsWithSubscribers",
-                        Match.arrayWith(List.of(notification("ACTUAL"), notification("FORECASTED"))))));
+        List<?> notifications = (List<?>)
+                BudgetStack.createBudgetParameters("acct", ALERT_EMAIL).get("NotificationsWithSubscribers");
+        assertEquals(List.of(notification("ACTUAL"), notification("FORECASTED")), notifications);
     }
 
-    private static Object notification(String type) {
-        return Match.objectLike(Map.of(
+    private static Map<String, Object> notification(String type) {
+        return Map.of(
                 "Notification",
-                        Match.objectLike(Map.of(
-                                "NotificationType", type, "ComparisonOperator", "GREATER_THAN", "Threshold", 100)),
-                "Subscribers", Match.arrayWith(List.of(Map.of("SubscriptionType", "EMAIL", "Address", ALERT_EMAIL)))));
+                        Map.of(
+                                "NotificationType",
+                                type,
+                                "ComparisonOperator",
+                                "GREATER_THAN",
+                                "Threshold",
+                                100,
+                                "ThresholdType",
+                                "PERCENTAGE"),
+                "Subscribers", List.of(Map.of("SubscriptionType", "EMAIL", "Address", ALERT_EMAIL)));
+    }
+
+    private static Object onlyResource(Template template, String type) {
+        Map<String, Map<String, Object>> found = template.findResources(type);
+        assertEquals(1, found.size(), "exactly one " + type + ": " + found.keySet());
+        return found.values().iterator().next();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> props(Object resource) {
+        return (Map<String, Object>) ((Map<String, Object>) resource).get("Properties");
     }
 
     @Test

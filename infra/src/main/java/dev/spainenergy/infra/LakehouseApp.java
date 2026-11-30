@@ -4,7 +4,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Objects;
 import software.amazon.awscdk.App;
-import software.amazon.awscdk.CliCredentialsStackSynthesizer;
 import software.amazon.awscdk.Environment;
 import software.amazon.awscdk.StackProps;
 
@@ -107,14 +106,9 @@ public final class LakehouseApp {
         requireJar("Insights", insightsJar);
         String modelId = bedrockModelId(app);
         StackProps props = StackProps.builder().env(targetEnvironment()).build();
-        // The budget has no assets, so it deploys with the CLI credentials and needs no `cdk bootstrap`:
-        // it can exist before any other deploy, the CDKToolkit bootstrap stack included.
-        // https://docs.aws.amazon.com/cdk/api/v2/docs/aws-cdk-lib.CliCredentialsStackSynthesizer.html
-        StackProps budgetProps = StackProps.builder()
-                .env(targetEnvironment())
-                .synthesizer(new CliCredentialsStackSynthesizer())
-                .build();
-        BudgetStack budget = new BudgetStack(app, "LakehouseBudget", budgetProps, email);
+        // The budget is a custom resource with a Lambda asset, so it needs `cdk bootstrap` like the lakehouse
+        // stack: the order is bootstrap, budget, lakehouse (ADR-005, decided in #33).
+        BudgetStack budget = new BudgetStack(app, "LakehouseBudget", props, email);
         LakehouseStack lakehouse = new LakehouseStack(
                 app,
                 "Lakehouse",

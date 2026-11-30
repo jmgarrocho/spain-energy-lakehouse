@@ -1,7 +1,11 @@
 # infra (AWS CDK, Java 21)
 
 Two stacks, built by `LakehouseApp`:
-- `LakehouseBudget`: monthly 1 USD cost budget, email on actual or forecasted spend over 100 %.
+- `LakehouseBudget`: monthly 1 USD cost budget, email on actual or forecasted spend over 100 %. A `Custom::CostBudget`
+  (`AwsCustomResource` calling the global Budgets API: `CreateBudget` / `UpdateBudget` / `DeleteBudget`, IAM
+  `budgets:ModifyBudget` on that budget only, log group 7 days), not `AWS::Budgets::Budget`: CloudFormation does
+  not offer that type in the project's region and the account's SCP denies every other region (ADR-005, #33).
+  `UpdateBudget` does not touch the notifications: to change `alertEmail`, delete the stack and deploy it again.
 - `Lakehouse` (depends on the budget stack, so `cdk deploy --all` creates the budget first): S3 lake bucket
   (`bronze/`, `silver/`, `gold/`), Glue databases `silver` and `gold`, ingestion Lambda, the `DailyPipeline`
   state machine, the Spark jobs (`SparkJobs`: EMR Serverless application, the `spark-jobs` `-all` jar as an S3 asset,
@@ -91,9 +95,9 @@ Rules:
 Commands (from `infra/`, after `mvn -B package` at the root so the ingestion, Spark jobs and insights jars exist):
 - `cdk synth -c alertEmail=<email>`; `cdk diff -c alertEmail=<email>`
 - Deploy order (every step is a deploy: ask the human first):
-  1. `cdk deploy LakehouseBudget -c alertEmail=<email>`: `CliCredentialsStackSynthesizer`, no bootstrap needed,
-     so the budget exists before any other deploy (decided in #5; a test checks it).
-  2. `cdk bootstrap` once per account and region (the `CDKToolkit` stack: staging bucket for the Lambda and Spark jars).
+  1. `cdk bootstrap` once per account and region (the `CDKToolkit` stack: staging bucket for the Lambda and Spark
+     jars). It now comes first: the budget's custom resource has a Lambda asset (ADR-005, #33; was budget first in #5).
+  2. `cdk deploy LakehouseBudget -c alertEmail=<email>`, before any lakehouse resource.
   3. `cdk deploy Lakehouse -c alertEmail=<email>`.
   After the first deploy, confirm the SNS subscription email (budget emails need no confirmation, unverified).
   Then smoke-test the pipeline once (ask first; it calls REE and writes bronze): start an execution with `{}` and one
@@ -141,4 +145,5 @@ Commands (from `infra/`, after `mvn -B package` at the root so the ingestion, Sp
   doubled hour 2, files per day, audit, lineage, `VERSION AS OF` + `EXCEPT`, summary, EMR job times, Insights log);
   `saved-queries` runs the saved queries in the checklist order. Needs the AWS CLI and jq; it is an `aws` command,
   so ask first. Results go to `docs/demo-run.md`.
-- `AWS::Budgets::Budget` is assumed to deploy from any region (unverified: the CloudFormation page does not say).
+- `AWS::Budgets::Budget` does not exist in every region: in the project's region `cdk diff` fails CloudFormation validation
+  (`TypeNotFoundException`, measured in #33). Hence the custom resource (ADR-005).

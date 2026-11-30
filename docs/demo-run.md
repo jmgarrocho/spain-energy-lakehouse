@@ -4,8 +4,8 @@ First deploy of both stacks and the first end-to-end run of the pipeline in AWS,
 (twice), following the checklist in [`infra/CLAUDE.md`](../infra/CLAUDE.md). It turns the "(unverified)" points of
 #5, #9, #10, #12, #13 and #26 into measured facts. No account id, email or region is recorded here.
 
-Status: **prepared, not run yet**. The AWS account is not usable yet (a closed Free plan project; a support case is
-open). Everything below marked _pending_ is filled at the run.
+Status: **in progress**. The Free plan project was reopened by AWS support; it is bound to one region and an SCP
+denies the others. Everything below marked _pending_ is filled at the run.
 
 ## Before the run (local, done)
 | Check | Result |
@@ -18,8 +18,8 @@ open). Everything below marked _pending_ is filled at the run.
 ## Steps
 | # | Step | Result |
 |---|---|---|
-| 1 | `cdk deploy LakehouseBudget` | _pending_ |
-| 2 | `cdk bootstrap` | _pending_ |
+| 1 | `cdk bootstrap` (first since ADR-005) | _pending_ |
+| 2 | `cdk deploy LakehouseBudget` | _pending_ |
 | 3 | `cdk deploy Lakehouse` (and SNS subscription confirmed) | _pending_ |
 | 4 | Smoke test `{}` | _pending_ |
 | 5 | Smoke test `{"dates": ["2025-10-26"]}` | _pending_ |
@@ -58,7 +58,8 @@ open). Everything below marked _pending_ is filled at the run.
 | `CREATE VIEW` with that type (#13) | _pending_ |
 | `$files` has a `content` column (`files_per_partition`) | _pending_ |
 | Bedrock access, model id / inference profile and price (ADR-003) | _pending_ |
-| `AWS::Budgets::Budget` deploys from the stack region (#5) | _pending_ |
+| `AWS::Budgets::Budget` deploys from the stack region (#5) | No: the type does not exist in the project's region (ADR-005) |
+| `budgets:ModifyBudget` is enough for the custom resource (ADR-005) | _pending_ |
 | Budget emails need no confirmation (#5) | _pending_ |
 
 ## Cost
@@ -70,4 +71,6 @@ open). Everything below marked _pending_ is filled at the run.
 | Total so far (Billing, credits excluded) | _pending_ |
 
 ## Issues hit and fixes
-_None yet._
+| Issue | Fix |
+|---|---|
+| `cdk diff LakehouseBudget` fails CloudFormation validation: `AWS::Budgets::Budget` does not exist in the project's region, and the SCP denies `cloudformation:DescribeType` in every other region | Budget created through the Budgets API from an `AwsCustomResource` (ADR-005); bootstrap now comes before the budget |
