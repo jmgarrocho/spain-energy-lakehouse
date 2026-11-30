@@ -16,3 +16,8 @@ dev.spainenergy.ingestion
 - Datasets are fetched and written one at a time. With one dataset nothing is written on failure; when a second
   dataset is added, a failure can leave the day incomplete (each object is still complete). Accepted: a re-run
   overwrites the day, and silver must refuse incomplete days (#6). Decided in #3.
+- Environment: `BUCKET_NAME` (required, the constructor fails without it) and `REE_BASE_URL` (optional, unset in
+  AWS; the end-to-end test points it to a local stub). S3 endpoint overrides use the SDK's own `AWS_ENDPOINT_URL_S3`.
+- End-to-end tests (`*IT`, Failsafe, after `package`): the shaded jar runs in a child JVM through the no-arg
+  constructor against LocalStack S3 (Testcontainers, image pinned in the parent pom). They need Docker and are
+  skipped without it; CI (GitHub Actions `ubuntu-latest`) has Docker, so they run there. Added in #15.

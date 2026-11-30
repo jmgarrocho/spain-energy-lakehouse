@@ -28,7 +28,9 @@ Athena queries gold. Failures -> SQS DLQ -> SNS email. Infra: AWS CDK (Java).
 `domain` and `spark-jobs` target Java 17 because Spark 3.5 (required by Deequ) does not support 21.
 
 ## Rules
-- `domain` must never import `software.amazon.*`, `com.amazonaws.*` or `org.apache.spark.*` (enforced by ArchUnit).
+- `domain` must never import `software.amazon.*`, `com.amazonaws.*`, `org.apache.spark.*`, `org.apache.hadoop.*`,
+  `org.apache.iceberg.*`, or do network/file I/O (`java.net`, `java.nio.file`, `java.nio.channels`, `java.io` file classes);
+  enforced by ArchUnit (`DomainArchitectureTest`).
 - Value objects for units and time (`Megawatts`, hourly intervals); never raw doubles across boundaries.
 - All timestamps stored in UTC; Spain local time only for presentation. Handle the 23/25-hour DST days.
 - Jobs are idempotent: re-running a day must not duplicate data (Iceberg `MERGE` / partition overwrite).
@@ -56,4 +58,5 @@ never add `Co-Authored-By` or any AI attribution to commits or PRs. Backlog cont
 ## Commands
 - Build and test: `mvn -B verify`
 - One module: `mvn -B -pl ingestion -am verify`
+- The ingestion LocalStack tests (`IngestionHandlerLocalStackIT`) need Docker; without Docker they are skipped, not failed.
 - Deploy (later): `cd infra && cdk deploy`
