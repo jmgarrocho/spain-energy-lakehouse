@@ -4,8 +4,29 @@ First deploy of both stacks and the first end-to-end run of the pipeline in AWS,
 (twice), following the checklist in [`infra/CLAUDE.md`](../infra/CLAUDE.md). It turns the "(unverified)" points of
 #5, #9, #10, #12, #13 and #26 into measured facts. No account id, email or region is recorded here.
 
-Status: **in progress**. The Free plan project was reopened by AWS support; it is bound to one region and an SCP
-denies the others. Everything below marked _pending_ is filled at the run.
+Status: **in progress, waiting for the EMR Serverless quota** (2026-11-30). The Free plan project was reopened by AWS
+support; it is bound to one region and an SCP denies the others. Everything below marked _pending_ is filled at the
+run.
+
+## Where we are (2026-11-30)
+- Deployed: `CDKToolkit`, `LakehouseBudget` (custom resource, ADR-005) and `Lakehouse` with `-c emr=false`
+  (ADR-006). The daily 06:00 Europe/Madrid schedule is live (ingestion only).
+- Done: SNS subscription confirmed; smoke tests 4-6 passed, alert email received.
+- Blocked: the EMR Serverless vCPU quota (`L-D05C8A75`) is 0; an increase to 17 was requested on 2026-11-30 and is
+  `PENDING`. Check it with `aws service-quotas list-requested-service-quota-change-history --service-code
+  emr-serverless`.
+
+## Next steps
+1. When the quota is approved: `cdk deploy Lakehouse -c alertEmail=<email>` (without `-c emr=false`), which adds
+   the EMR Serverless application and the Spark states. If it is refused, decide whether to move to the Paid plan.
+2. Enable Bedrock model access for `bedrockModelId` in the console (step 7); check the EU inference profile is
+   offered in the project's region, else pass `-c bedrockModelId=<id>`. Independent of the quota.
+3. Transform runs 8 and 9 (`{"dates": ["2026-10-25"], "transform": true}`, twice), then
+   `infra/scripts/demo-checks.sh checks 2026-10-25` and `saved-queries` (step 10); fill the tables below.
+4. Check why the 2025-10-26 bronze file (25-hour day, 81 KiB) is smaller than a normal day's (104 KiB): silver must
+   still get 300 rows per series.
+5. Fill the cost table from Billing, set the status to done, and open the PR (AI-LOG with the human decisions:
+   region forced by the project, budget custom resource, optional EMR, quota of 17 vCPU).
 
 ## Before the run (local, done)
 | Check | Result |
