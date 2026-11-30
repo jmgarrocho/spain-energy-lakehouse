@@ -74,3 +74,4 @@ denies the others. Everything below marked _pending_ is filled at the run.
 | Issue | Fix |
 |---|---|
 | `cdk diff LakehouseBudget` fails CloudFormation validation: `AWS::Budgets::Budget` does not exist in the project's region, and the SCP denies `cloudformation:DescribeType` in every other region | Budget created through the Budgets API from an `AwsCustomResource` (ADR-005); bootstrap now comes before the budget |
+| `cdk deploy Lakehouse` rolled back: EMR Serverless application refused, "exceeded the maximum concurrent vCPUs per account service quota"; `L-D05C8A75` (and the flex quota) is 0 on this Free plan account | Quota increase requested; meanwhile deploy with `-c emr=false` (ADR-006) |

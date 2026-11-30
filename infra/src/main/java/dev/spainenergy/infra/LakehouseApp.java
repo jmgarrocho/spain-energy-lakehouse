@@ -12,7 +12,8 @@ import software.amazon.awscdk.StackProps;
  * Optional context: {@code ingestionJar}, the shaded ingestion jar (default: the one {@code mvn package} builds for
  * the project version); {@code sparkJobsJar}, the shaded Spark jobs jar (default: the {@code -all} jar of {@code
  * spark-jobs}); {@code insightsJar}, the shaded insights jar; {@code bedrockModelId}, the Bedrock model or inference
- * profile id of the daily summary (default {@link LakehouseStack#DEFAULT_BEDROCK_MODEL_ID}).
+ * profile id of the daily summary (default {@link LakehouseStack#DEFAULT_BEDROCK_MODEL_ID}); {@code emr}, {@code false}
+ * to deploy without the EMR Serverless application (default {@code true}).
  * Account and region come from the CLI profile ({@code CDK_DEFAULT_ACCOUNT}, {@code CDK_DEFAULT_REGION}); nothing
  * account-specific is committed.
  */
@@ -23,6 +24,7 @@ public final class LakehouseApp {
     static final String SPARK_JOBS_JAR = "sparkJobsJar";
     static final String INSIGHTS_JAR = "insightsJar";
     static final String BEDROCK_MODEL_ID = "bedrockModelId";
+    static final String EMR = "emr";
     /** Set by exec-maven-plugin (infra/pom.xml) to {@code ${project.version}}, so no version is repeated here. */
     static final String VERSION_PROPERTY = "lakehouse.version";
 
@@ -115,7 +117,8 @@ public final class LakehouseApp {
                 props,
                 email,
                 new LakehouseStack.Jars(ingestionJar, sparkJobsJar, insightsJar),
-                modelId);
+                modelId,
+                emr(app));
         lakehouse.addStackDependency(budget);
         return new Stacks(budget, lakehouse);
     }
@@ -146,6 +149,26 @@ public final class LakehouseApp {
                     + id);
         }
         return id;
+    }
+
+    /**
+     * The {@code emr} context: {@code true} (default) deploys the EMR Serverless application; {@code false} leaves it
+     * out, for an account whose EMR Serverless vCPU quota is 0 (ADR-006, decided in #33).
+     *
+     * @throws IllegalArgumentException if the value is neither {@code true} nor {@code false}
+     */
+    static boolean emr(App app) {
+        String value = context(app, EMR);
+        if (value == null || value.isBlank()) {
+            return true;
+        }
+        return switch (value.strip()) {
+            case "true" -> true;
+            case "false" -> false;
+            default ->
+                throw new IllegalArgumentException(
+                        "Context value '" + EMR + "' must be true or false: " + value.strip());
+        };
     }
 
     private static String alertEmail(App app) {

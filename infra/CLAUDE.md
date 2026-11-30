@@ -18,6 +18,9 @@ Rules:
   project version. Optional `bedrockModelId` (default `eu.anthropic.claude-haiku-4-5-20251001-v1:0`, the EU Claude
   Haiku 4.5 inference profile; unverified until the demo run). It must be a model id or a system inference profile
   id: an ARN or a value with `/` fails synth (decided in #26).
+  Optional `emr` (default `true`): `-c emr=false` leaves out the EMR Serverless application, for an account whose
+  EMR Serverless vCPU quota (`L-D05C8A75`) is 0; a `transform: true` request then fails as `TransformUnavailable`
+  and the state machine gets no EMR permissions (ADR-006, decided in #33).
   Account and region come from the CLI profile (`CDK_DEFAULT_ACCOUNT`, `CDK_DEFAULT_REGION`).
 - Cost: no VPC on Lambdas, every log group `RetentionDays.ONE_WEEK`, no Glue jobs, no MWAA. Tests enforce the first two.
 - IAM: explicit `PolicyStatement`s, no `grantReadWrite`-style helpers that add extra actions; the Spark role never
