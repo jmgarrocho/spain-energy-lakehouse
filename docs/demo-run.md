@@ -20,7 +20,7 @@ denies the others. Everything below marked _pending_ is filled at the run.
 |---|---|---|
 | 1 | `cdk bootstrap` (first since ADR-005) | OK, no SCP blocked it (default `AdministratorAccess` execution policy) |
 | 2 | `cdk deploy LakehouseBudget` | OK, 48 s. `describe-budgets`: COST, MONTHLY, 1.0 USD; ACTUAL and FORECASTED > 100 %, one EMAIL subscriber each |
-| 3 | `cdk deploy Lakehouse` (and SNS subscription confirmed) | OK with `-c emr=false` (ADR-006), 147 s; the stack in `ROLLBACK_COMPLETE` was replaced without manual steps. SNS confirmation _pending_ |
+| 3 | `cdk deploy Lakehouse` (and SNS subscription confirmed) | OK with `-c emr=false` (ADR-006), 147 s; the stack in `ROLLBACK_COMPLETE` was replaced without manual steps. SNS subscription confirmed |
 | 4 | Smoke test `{}` | _pending_ |
 | 5 | Smoke test `{"dates": ["2025-10-26"]}` | _pending_ |
 | 6 | Smoke test `{"dates": []}`: fails as `InvalidInput`, alert email received | _pending_ |
