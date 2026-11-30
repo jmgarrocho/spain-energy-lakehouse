@@ -23,7 +23,7 @@ denies the others. Everything below marked _pending_ is filled at the run.
 | 3 | `cdk deploy Lakehouse` (and SNS subscription confirmed) | OK with `-c emr=false` (ADR-006), 147 s; the stack in `ROLLBACK_COMPLETE` was replaced without manual steps. SNS subscription confirmed |
 | 4 | Smoke test `{}` | SUCCEEDED in 6 s: `dates` defaulted to `[null]` (`States.StringToJson`), the Lambda resolved yesterday in Spain (2026-11-29), 104 KiB in bronze |
 | 5 | Smoke test `{"dates": ["2025-10-26"]}` | SUCCEEDED in 1 s: `States.JsonMerge` kept the input dates; 81 KiB in bronze |
-| 6 | Smoke test `{"dates": []}`: fails as `InvalidInput`, alert email received | FAILED as `InvalidInput`; 1 message in the failure queue. Alert email _pending_ (alarm still `OK` right after) |
+| 6 | Smoke test `{"dates": []}`: fails as `InvalidInput`, alert email received | FAILED as `InvalidInput`; 1 message in the failure queue; the alarm (`NumberOfMessagesSent` >= 1 in 5 min) went to ALARM a few minutes later and the email arrived |
 | 7 | Bedrock model access for `bedrockModelId` | _pending_ |
 | 8 | Transform run 1, `{"dates": ["2026-10-25"], "transform": true}` | _pending_ |
 | 9 | Transform run 2, same input | _pending_ |
@@ -60,7 +60,7 @@ denies the others. Everything below marked _pending_ is filled at the run.
 | Bedrock access, model id / inference profile and price (ADR-003) | _pending_ |
 | `AWS::Budgets::Budget` deploys from the stack region (#5) | No: the type does not exist in the project's region (ADR-005) |
 | `budgets:ModifyBudget` is enough for the custom resource (ADR-005) | Yes for `CreateBudget` (Update and Delete not run yet) |
-| Budget emails need no confirmation (#5) | _pending_ |
+| Budget emails need no confirmation (#5) | _pending_ (no budget email sent yet) |
 
 ## Cost
 EMR Serverless ARM prices in the project's region, from the AWS Price List bulk file (`ElasticMapReduce`,
