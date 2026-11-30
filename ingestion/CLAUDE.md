@@ -20,7 +20,8 @@ dev.spainenergy.ingestion
 - Event `{"source": "ree" | "aemet", "date": "YYYY-MM-DD"}`, both optional; no `source` means REE, so the daily
   schedule's `{}` is unchanged. An unknown source fails before any call (#4). So never make this Lambda the
   direct target of an EventBridge rule without an input transformer: the envelope's `source` (`aws.events`, ...)
-  would fail as unknown (decided in #4).
+  would fail as unknown (decided in #4). In AWS, the daily pipeline's `IngestWeather` step sends
+  `{"source": "aemet"}` once per execution (#35, `infra/CLAUDE.md`).
 - AEMET (#4): daily climatological values of all stations, one request per day (`T00:00:00UTC`–`T23:59:59UTC`),
   two steps (the API returns a temporary `datos` URL, fetched at once without the key). The day defaults to today
   in Spain minus 5 (AEMET publishes about 4 days late, FAQ v1.4 question 4.2); a more recent date fails before any

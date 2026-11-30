@@ -112,6 +112,16 @@ final class AslSimulator {
             return lambdaCalls.stream().map(LambdaCall::payload).toList();
         }
 
+        /**
+         * Ingestion attempts made outside any Map iteration (since #35: {@code IngestWeather}, the AEMET call that
+         * runs once per execution after {@code EachDay}), in order.
+         */
+        List<LambdaCall> ingestionCallsOutsideMap(String ingestionFunctionArn) {
+            return allLambdaCalls.stream()
+                    .filter(c -> c.functionArn().equals(ingestionFunctionArn) && c.mapIndex() == null)
+                    .toList();
+        }
+
         /** Invocation attempts of one function (any registered one), in order. */
         List<LambdaCall> callsTo(String functionArn) {
             return allLambdaCalls.stream()
@@ -450,8 +460,11 @@ final class AslSimulator {
         LambdaCall call = new LambdaCall(seq++, mapIndex(context), copy(payload), functionArn);
         allCalls.add(call);
         boolean ingestion = functionArn.equals(ingestionFunctionArn);
-        if (ingestion) {
-            calls.add(call); // lambdaCalls() keeps its pre-#26 meaning: the ingestion attempts
+        if (ingestion && call.mapIndex() != null) {
+            // lambdaCalls() keeps its pre-#35 meaning: the per-day (REE) ingestion attempts inside the Map. Since
+            // #35 the ingestion Lambda is also invoked once after the Map (IngestWeather): see callsTo /
+            // ingestionCallsOutsideMap.
+            calls.add(call);
         }
         FakeLambda fake = ingestion ? lambda : otherLambdas.get(functionArn);
         try {

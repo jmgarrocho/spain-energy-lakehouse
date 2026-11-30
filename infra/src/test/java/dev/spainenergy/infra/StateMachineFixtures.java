@@ -93,16 +93,43 @@ final class StateMachineFixtures {
                 .toList();
     }
 
-    /** The only Task state that invokes the ingestion Lambda (directly or through {@code lambda:invoke}). */
+    /**
+     * The only per-day (REE) Task that invokes the ingestion Lambda (directly or through {@code lambda:invoke}): the
+     * one inside a Map processor. Since #35 the same Lambda is also invoked once after the Map by
+     * {@code IngestWeather} (see {@link #topLevelState}).
+     */
     static Map<String, Object> onlyIngestionTask(Map<String, Object> machine, String ingestionFunctionArn) {
         List<Map<String, Object>> tasks = new ArrayList<>();
-        for (Map<String, Object> task : statesOfType(machine, "Task")) {
+        for (Map<String, Object> task : statesInsideMaps(machine)) {
+            if (!"Task".equals(task.get("Type"))) {
+                continue;
+            }
             if (invokesFunction(task, ingestionFunctionArn)) {
                 tasks.add(task);
             }
         }
         assertEquals(1, tasks.size(), "expected exactly one Task invoking " + ingestionFunctionArn + ": " + tasks);
         return tasks.get(0);
+    }
+
+    /** Every state inside a Map processor (at any depth). */
+    @SuppressWarnings("unchecked")
+    static List<Map<String, Object>> statesInsideMaps(Map<String, Object> machine) {
+        List<Map<String, Object>> inside = new ArrayList<>();
+        for (Map<String, Object> map : statesOfType(machine, "Map")) {
+            Object processor = map.containsKey("ItemProcessor") ? map.get("ItemProcessor") : map.get("Iterator");
+            if (processor instanceof Map<?, ?> p) {
+                inside.addAll(allStates((Map<String, Object>) p).values());
+            }
+        }
+        return inside;
+    }
+
+    /** A state of the top-level {@code States} (not inside a Map), or null. */
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> topLevelState(Map<String, Object> machine, String name) {
+        Map<String, Object> states = (Map<String, Object>) machine.getOrDefault("States", Map.of());
+        return (Map<String, Object>) states.get(name);
     }
 
     static boolean invokesFunction(Map<String, Object> task, String functionArn) {
