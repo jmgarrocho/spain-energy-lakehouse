@@ -23,5 +23,19 @@ public final class Fixtures {
                 .getBytes(StandardCharsets.UTF_8);
     }
 
+    public static final String AEMET_KEY_2026_10_20 =
+            "bronze/aemet/daily-climatology/date=2026-10-20/daily-climatology.json";
+
+    /**
+     * Raw AEMET-like {@code datos} body: a JSON array encoded in ISO-8859-15/Latin-1 as AEMET serves it, with odd
+     * spacing and a trailing newline. Must survive byte-for-byte (no decoding or re-encoding).
+     */
+    public static byte[] aemetBody(String marker) {
+        return ("[ {\"fecha\" : \"2026-10-20\", \"indicativo\":\"2661\", \"nombre\":\"LEÓN, VIRGEN DEL CAMINO\","
+                        + "\"provincia\":\"LEON\", \"tmed\":\"12,4\", \"marker\":\"" + marker + "\"} ,"
+                        + "{\"fecha\":\"2026-10-20\",\"indicativo\":\"1387\",\"nombre\":\"A CORUÑA\"} ]\n")
+                .getBytes(StandardCharsets.ISO_8859_1);
+    }
+
     private Fixtures() {}
 }
