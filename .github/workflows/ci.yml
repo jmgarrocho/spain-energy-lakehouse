@@ -20,3 +20,10 @@ jobs:
           cache: maven
       - name: Build and test
         run: mvn -B verify
+      # The LocalStack tests skip themselves without Docker; in CI they must have run (story #15).
+      - name: Check the LocalStack tests ran
+        run: |
+          f=ingestion/target/failsafe-reports/TEST-dev.spainenergy.ingestion.adapters.in.IngestionHandlerLocalStackIT.xml
+          suite=$(grep -m1 '<testsuite ' "$f") || { echo "::error::$f not found"; exit 1; }
+          echo "$suite" | grep -q ' skipped="0"' && ! echo "$suite" | grep -q ' tests="0"' \
+            || { echo "::error::LocalStack tests were skipped or did not run: $suite"; exit 1; }
