@@ -137,4 +137,8 @@ Commands (from `infra/`, after `mvn -B package` at the root so the ingestion, Sp
   The job states send no `ClientToken`, like the Step Functions example for `startJobRun.sync`, although the
   StartJobRun API marks it required (Step Functions filling it in is unverified). If `BronzeToSilver` fails because
   `clientToken` is missing, add `"ClientToken.$": "States.UUID()"` to both job states (decided in #10).
+- Demo-run checks (#33): `infra/scripts/demo-checks.sh checks [YYYY-MM-DD]` runs every check above (row counts,
+  doubled hour 2, files per day, audit, lineage, `VERSION AS OF` + `EXCEPT`, summary, EMR job times, Insights log);
+  `saved-queries` runs the saved queries in the checklist order. Needs the AWS CLI and jq; it is an `aws` command,
+  so ask first. Results go to `docs/demo-run.md`.
 - `AWS::Budgets::Budget` is assumed to deploy from any region (unverified: the CloudFormation page does not say).
