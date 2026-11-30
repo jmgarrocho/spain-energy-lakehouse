@@ -18,8 +18,8 @@ denies the others. Everything below marked _pending_ is filled at the run.
 ## Steps
 | # | Step | Result |
 |---|---|---|
-| 1 | `cdk bootstrap` (first since ADR-005) | _pending_ |
-| 2 | `cdk deploy LakehouseBudget` | _pending_ |
+| 1 | `cdk bootstrap` (first since ADR-005) | OK, no SCP blocked it (default `AdministratorAccess` execution policy) |
+| 2 | `cdk deploy LakehouseBudget` | OK, 48 s. `describe-budgets`: COST, MONTHLY, 1.0 USD; ACTUAL and FORECASTED > 100 %, one EMAIL subscriber each |
 | 3 | `cdk deploy Lakehouse` (and SNS subscription confirmed) | _pending_ |
 | 4 | Smoke test `{}` | _pending_ |
 | 5 | Smoke test `{"dates": ["2025-10-26"]}` | _pending_ |
@@ -59,7 +59,7 @@ denies the others. Everything below marked _pending_ is filled at the run.
 | `$files` has a `content` column (`files_per_partition`) | _pending_ |
 | Bedrock access, model id / inference profile and price (ADR-003) | _pending_ |
 | `AWS::Budgets::Budget` deploys from the stack region (#5) | No: the type does not exist in the project's region (ADR-005) |
-| `budgets:ModifyBudget` is enough for the custom resource (ADR-005) | _pending_ |
+| `budgets:ModifyBudget` is enough for the custom resource (ADR-005) | Yes for `CreateBudget` (Update and Delete not run yet) |
 | Budget emails need no confirmation (#5) | _pending_ |
 
 ## Cost
