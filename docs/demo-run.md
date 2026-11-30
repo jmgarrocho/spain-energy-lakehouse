@@ -79,4 +79,4 @@ its 30 min timeout, ~0.27 USD. Credits cover it on the Free plan.
 | Issue | Fix |
 |---|---|
 | `cdk diff LakehouseBudget` fails CloudFormation validation: `AWS::Budgets::Budget` does not exist in the project's region, and the SCP denies `cloudformation:DescribeType` in every other region | Budget created through the Budgets API from an `AwsCustomResource` (ADR-005); bootstrap now comes before the budget |
-| `cdk deploy Lakehouse` rolled back: EMR Serverless application refused, "exceeded the maximum concurrent vCPUs per account service quota"; `L-D05C8A75` (and the flex quota) is 0 on this Free plan account | Deployed with `-c emr=false` (ADR-006). A quota request for 4 vCPU was refused: the value must be above the default quota, 16 |
+| `cdk deploy Lakehouse` rolled back: EMR Serverless application refused, "exceeded the maximum concurrent vCPUs per account service quota"; `L-D05C8A75` (and the flex quota) is 0 on this Free plan account | Deployed with `-c emr=false` (ADR-006). A quota request for 4 vCPU was refused (the value must be above the default quota, 16); 17 vCPU requested on 2026-11-30, PENDING |
