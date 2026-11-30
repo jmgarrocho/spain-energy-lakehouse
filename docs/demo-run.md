@@ -63,6 +63,11 @@ denies the others. Everything below marked _pending_ is filled at the run.
 | Budget emails need no confirmation (#5) | _pending_ |
 
 ## Cost
+EMR Serverless ARM prices in the project's region, from the AWS Price List bulk file (`ElasticMapReduce`,
+published 2026-11-25): 0.04628 USD per vCPU-hour, 0.005096 USD per GB-hour. Estimate per job (driver + 1 executor,
+1 vCPU / 4 GB each, ~5 min): ~0.011 USD; the whole demo (2 runs x 2 jobs) ~0.05 USD; worst case, every job hitting
+its 30 min timeout, ~0.27 USD. Credits cover it on the Free plan.
+
 | Item | Cost |
 |---|---|
 | EMR Serverless (2 runs x 2 jobs) | _pending_ |
