@@ -20,7 +20,7 @@ denies the others. Everything below marked _pending_ is filled at the run.
 |---|---|---|
 | 1 | `cdk bootstrap` (first since ADR-005) | OK, no SCP blocked it (default `AdministratorAccess` execution policy) |
 | 2 | `cdk deploy LakehouseBudget` | OK, 48 s. `describe-budgets`: COST, MONTHLY, 1.0 USD; ACTUAL and FORECASTED > 100 %, one EMAIL subscriber each |
-| 3 | `cdk deploy Lakehouse` (and SNS subscription confirmed) | _pending_ |
+| 3 | `cdk deploy Lakehouse` (and SNS subscription confirmed) | OK with `-c emr=false` (ADR-006), 147 s; the stack in `ROLLBACK_COMPLETE` was replaced without manual steps. SNS confirmation _pending_ |
 | 4 | Smoke test `{}` | _pending_ |
 | 5 | Smoke test `{"dates": ["2025-10-26"]}` | _pending_ |
 | 6 | Smoke test `{"dates": []}`: fails as `InvalidInput`, alert email received | _pending_ |
@@ -74,4 +74,4 @@ denies the others. Everything below marked _pending_ is filled at the run.
 | Issue | Fix |
 |---|---|
 | `cdk diff LakehouseBudget` fails CloudFormation validation: `AWS::Budgets::Budget` does not exist in the project's region, and the SCP denies `cloudformation:DescribeType` in every other region | Budget created through the Budgets API from an `AwsCustomResource` (ADR-005); bootstrap now comes before the budget |
-| `cdk deploy Lakehouse` rolled back: EMR Serverless application refused, "exceeded the maximum concurrent vCPUs per account service quota"; `L-D05C8A75` (and the flex quota) is 0 on this Free plan account | Quota increase requested; meanwhile deploy with `-c emr=false` (ADR-006) |
+| `cdk deploy Lakehouse` rolled back: EMR Serverless application refused, "exceeded the maximum concurrent vCPUs per account service quota"; `L-D05C8A75` (and the flex quota) is 0 on this Free plan account | Deployed with `-c emr=false` (ADR-006). A quota request for 4 vCPU was refused: the value must be above the default quota, 16 |
