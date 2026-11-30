@@ -8,7 +8,10 @@ import java.util.Map;
  * Entry point for the child JVM in {@link IngestionHandlerLocalStackIT}: wires the Lambda exactly as AWS does
  * ({@code new IngestionHandler()}, configuration from environment variables) and invokes it once.
  *
- * <p>Output protocol on stdout, one line each: {@code RESULT_DATE=}, {@code RESULT_KEY=} (per key) on success;
+ * <p>Arguments: optional date (an empty string means no date), then optional {@code source} (#4).
+ *
+ * <p>Output protocol on stdout, one line each: {@code RESULT_SOURCE=}, {@code RESULT_DATE=}, {@code RESULT_KEY=}
+ * (per key) on success;
  * {@code ERROR_PHASE=init|invoke}, {@code ERROR_CLASS=}, {@code ERROR_MESSAGE=} on failure. Exit codes: 0 ok,
  * 2 failed in the constructor, 3 failed in handleRequest.
  */
@@ -24,11 +27,15 @@ public final class HandlerProcessMain {
             return;
         }
         Map<String, Object> event = new HashMap<>();
-        if (args.length > 0) {
+        if (args.length > 0 && !args[0].isEmpty()) {
             event.put("date", args[0]);
+        }
+        if (args.length > 1) {
+            event.put("source", args[1]);
         }
         try {
             Map<String, Object> result = handler.handleRequest(event, null);
+            System.out.println("RESULT_SOURCE=" + result.get("source"));
             System.out.println("RESULT_DATE=" + result.get("date"));
             Object keys = result.get("keys");
             if (keys instanceof List<?> list) {

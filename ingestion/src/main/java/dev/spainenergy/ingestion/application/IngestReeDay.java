@@ -14,6 +14,8 @@ import java.util.Optional;
 /** Use case: copy one complete Spanish day of every REE dataset into bronze. */
 public final class IngestReeDay {
 
+    public static final String SOURCE = "ree";
+
     private final ReeDataSource source;
     private final RawStore store;
     private final Clock clock;
@@ -33,7 +35,7 @@ public final class IngestReeDay {
      */
     public IngestionResult ingest(Optional<String> date) {
         SpanishDay day = resolveDay(date);
-        return new IngestionResult(day, ingest(day));
+        return new IngestionResult(SOURCE, day, ingest(day));
     }
 
     private SpanishDay resolveDay(Optional<String> date) {
@@ -50,7 +52,7 @@ public final class IngestReeDay {
         for (ReeDataset dataset : ReeDataset.values()) {
             // The whole body is in memory before writing: a failed fetch never leaves a partial object.
             RawResponse response = source.fetch(dataset, day);
-            String key = BronzeKey.of(dataset, day);
+            String key = BronzeKey.of(SOURCE, dataset.slug(), day);
             store.put(key, response.body());
             keys.add(key);
         }
