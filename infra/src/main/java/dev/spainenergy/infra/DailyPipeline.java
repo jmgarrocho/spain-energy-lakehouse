@@ -34,6 +34,8 @@ import software.constructs.Construct;
  * jobs on EMR Serverless (bronze to silver, silver to gold) and the insights Lambda (the day's LLM summary, #26). Without {@code dates} it ingests yesterday in Spain (the
  * ingestion Lambda default); {@code transform} defaults to false, because EMR Serverless runs only on explicit demo
  * runs (CLAUDE.md). Days run one at a time: every gold run commits to the shared dimensions (decided in #7).
+ * After the days, {@code IngestWeather} ingests one day of AEMET weather (#35): today in Spain minus 5, the
+ * ingestion Lambda's default, once per execution whatever the input.
  *
  * <p>Failed, timed-out and aborted executions go to the failure queue through EventBridge, not a {@code Catch}: a
  * {@code Catch} never sees a top-level timeout or an abort.
@@ -64,6 +66,12 @@ public final class DailyPipeline extends Construct {
     static final List<String> INSIGHTS_SLOW_RETRY_ERRORS = List.of("Lambda.TooManyRequestsException");
 
     static final String INVALID_INPUT = "InvalidInput";
+
+    /**
+     * Payload of {@code IngestWeather}: no date, so the ingestion Lambda takes today in Spain minus 5, the newest day
+     * AEMET has published (#4). The same day on every run of a day, so a re-run overwrites the same key.
+     */
+    static final Map<String, Object> WEATHER_PAYLOAD = Map.of("source", "aemet");
 
     /** Service integration path; the ARN takes the stack partition, as the CDK task constructs do. */
     static final String START_JOB_RUN_SYNC = ":states:::emr-serverless:startJobRun.sync";
@@ -118,12 +126,7 @@ public final class DailyPipeline extends Construct {
                 .retryOnServiceExceptions(true)
                 .resultPath("$.ingestion")
                 .build();
-        ingest.addRetry(RetryProps.builder()
-                .errors(SLOW_RETRY_ERRORS)
-                .interval(Duration.seconds(30))
-                .maxAttempts(3)
-                .backoffRate(2)
-                .build());
+        addSlowRetry(ingest);
 
         // Without EMR Serverless (`-c emr=false`, e.g. an account whose vCPU quota is 0: ADR-006, #33) a transform
         // request fails loudly instead of being skipped, so the alert says why no gold was written.
@@ -207,7 +210,21 @@ public final class DailyPipeline extends Construct {
                 .when(Condition.not(Condition.isBoolean("$.transform")), invalidInput)
                 .when(Condition.numberEquals("$.dateCount.value", 0), invalidInput)
                 .otherwise(days);
-        days.next(Succeed.Builder.create(this, "Done").build());
+        // AEMET weather after REE (#35), so an AEMET failure never blocks REE or the Spark jobs: it fails the execution
+        // afterwards and sends the same alert. A pipeline step and not a second schedule: a schedule invokes the Lambda
+        // asynchronously, and with async retries 0 and no destination a failure would go unnoticed. Same retriers as
+        // Ingest (AEMET 429 and 5xx are SourceUnavailableException); SSM errors are not retried (#4).
+        // Weather has no transform yet.
+        LambdaInvoke ingestWeather = LambdaInvoke.Builder.create(this, "IngestWeather")
+                .comment("Ingest one day of AEMET weather (today in Spain minus 5) into bronze (same key on re-runs)")
+                .lambdaFunction(ingestion)
+                .payload(TaskInput.fromObject(WEATHER_PAYLOAD))
+                .payloadResponseOnly(true)
+                .retryOnServiceExceptions(true)
+                .resultPath(JsonPath.DISCARD)
+                .build();
+        addSlowRetry(ingestWeather);
+        days.next(ingestWeather).next(Succeed.Builder.create(this, "Done").build());
 
         stateMachine = StateMachine.Builder.create(this, "StateMachine")
                 .stateMachineType(StateMachineType.STANDARD)
@@ -234,6 +251,16 @@ public final class DailyPipeline extends Construct {
                         .build())
                 .targets(List.of(new SqsQueue(failures)))
                 .build();
+    }
+
+    /** The slow retrier for throttling and source outages, after the CDK default one (decided in #9). */
+    private static void addSlowRetry(LambdaInvoke task) {
+        task.addRetry(RetryProps.builder()
+                .errors(SLOW_RETRY_ERRORS)
+                .interval(Duration.seconds(30))
+                .maxAttempts(3)
+                .backoffRate(2)
+                .build());
     }
 
     /**

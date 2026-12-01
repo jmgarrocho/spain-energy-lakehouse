@@ -280,7 +280,8 @@ class DailyPipelineTest {
 
         assertEquals("FAILED", outcome.status());
         assertEquals("InvalidInput", outcome.error());
-        assertEquals(0, outcome.lambdaCalls().size());
+        // Every Lambda, not only the REE days: no IngestWeather call either (#35).
+        assertEquals(0, outcome.allLambdaCalls().size());
     }
 
     @Test
@@ -293,7 +294,8 @@ class DailyPipelineTest {
 
         assertEquals("FAILED", outcome.status());
         assertEquals("InvalidInput", outcome.error());
-        assertEquals(0, outcome.lambdaCalls().size());
+        // Every Lambda, not only the REE days: no IngestWeather call either (#35).
+        assertEquals(0, outcome.allLambdaCalls().size());
     }
 
     @Test
@@ -302,7 +304,8 @@ class DailyPipelineTest {
 
         assertEquals("FAILED", outcome.status());
         assertEquals("States.Runtime", outcome.error());
-        assertEquals(0, outcome.lambdaCalls().size());
+        // Every Lambda, not only the REE days: no IngestWeather call either (#35).
+        assertEquals(0, outcome.allLambdaCalls().size());
     }
 
     @Test

@@ -66,7 +66,8 @@ class IngestionHandlerTest {
     void ignoresUnrelatedEventFieldsWhenNoDate() {
         source.respondingWith(reeBody("scheduler-payload"));
         Map<String, Object> event = new HashMap<>();
-        event.put("source", "aws.scheduler");
+        // Not "source": since #4 that field selects REE or AEMET and an unknown value fails.
+        event.put("detail-type", "Scheduled Event");
 
         Map<String, Object> result = handler.handleRequest(event, null);
 

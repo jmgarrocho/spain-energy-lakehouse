@@ -44,8 +44,8 @@ import software.amazon.awscdk.services.sqs.Queue;
 import software.constructs.Construct;
 
 /**
- * The lake: one S3 bucket ({@code bronze/}, {@code silver/}, {@code gold/}), the Glue databases, the REE ingestion
- * Lambda, the daily pipeline (Step Functions), the Spark jobs (EMR Serverless application, jar, role), the insights
+ * The lake: one S3 bucket ({@code bronze/}, {@code silver/}, {@code gold/}), the Glue databases, the ingestion
+ * Lambda (REE and AEMET), the daily pipeline (Step Functions), the Spark jobs (EMR Serverless application, jar, role), the insights
  * Lambda (daily LLM summary) with its Athena workgroup and example queries, and the failure path (SQS dead-letter
  * queue, alarm, SNS email).
  * Cost rules from CLAUDE.md: no VPC, 7-day log retention, no Glue jobs.
@@ -56,8 +56,9 @@ public final class LakehouseStack extends Stack {
     static final String INGESTION_HANDLER = "dev.spainenergy.ingestion.adapters.in.IngestionHandler::handleRequest";
     /**
      * Datasets are fetched one after another, each up to 40 s (10 s connect + 30 s hard deadline, #3), so 120 s
-     * covers 2-3 datasets. Raise it when {@code ReeDataset} or AEMET (#4) add requests (decided in #5). Billing is
-     * by actual duration, so a higher limit costs nothing.
+     * covers 2-3 datasets. Raise it when {@code ReeDataset} adds requests (decided in #5). An AEMET invocation is
+     * SSM (at most 10 s) + 2 x 30 s + S3, and each invocation runs one source (#4, #35). Billing is by actual
+     * duration, so a higher limit costs nothing.
      */
     static final Duration INGESTION_TIMEOUT = Duration.seconds(120);
 
@@ -78,6 +79,12 @@ public final class LakehouseStack extends Stack {
      * https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-support.html
      */
     static final Pattern INFERENCE_PROFILE_ID = Pattern.compile("^(us|eu|apac|jp|au|ca|us-gov|global)\\.(.+)$");
+
+    /**
+     * Name of the SSM SecureString with the AEMET API key (#35). Created by hand before the deploy (CloudFormation
+     * cannot create a SecureString, infra/CLAUDE.md); override with {@code -c aemetApiKeyParameter=<name>}.
+     */
+    static final String DEFAULT_AEMET_API_KEY_PARAMETER = "/spain-energy-lakehouse/aemet-api-key";
 
     static final String ATHENA_WORKGROUP = "lakehouse";
     static final String ATHENA_RESULTS_PREFIX = "athena-results/";
@@ -113,10 +120,12 @@ public final class LakehouseStack extends Stack {
             String alertEmail,
             Jars jars,
             String bedrockModelId,
+            String aemetApiKeyParameter,
             boolean emr) {
         super(scope, id, props);
         Objects.requireNonNull(jars, "jars");
         Objects.requireNonNull(bedrockModelId, "bedrockModelId");
+        Objects.requireNonNull(aemetApiKeyParameter, "aemetApiKeyParameter");
 
         // Retained on stack deletion: losing bronze would lose history the API may not serve again.
         bucket = Bucket.Builder.create(this, "LakeBucket")
@@ -183,14 +192,16 @@ public final class LakehouseStack extends Stack {
                 .build();
         // No VPC on purpose: a NAT Gateway would cost ~30 USD/month.
         ingestion = Function.Builder.create(this, "IngestionFunction")
-                .description("Pulls one Spanish day of REE demand into the bronze prefix")
+                .description("Pulls one day of REE demand or AEMET weather into the bronze prefix")
                 .runtime(Runtime.JAVA_21)
                 .architecture(Architecture.ARM_64)
                 .handler(INGESTION_HANDLER)
                 .code(Code.fromAsset(jars.ingestion().toString()))
                 .memorySize(512)
                 .timeout(INGESTION_TIMEOUT)
-                .environment(Map.of("BUCKET_NAME", bucket.getBucketName()))
+                // The AEMET key is read from SSM at run time, never stored in the environment or the template.
+                .environment(
+                        Map.of("BUCKET_NAME", bucket.getBucketName(), "AEMET_API_KEY_PARAMETER", aemetApiKeyParameter))
                 .logGroup(ingestionLogs)
                 // Invoked synchronously by the state machine, which owns retries and failure alerts (#9). Async
                 // retries explicitly off: Lambda's default (2) would retry a stray async call outside the pipeline.
@@ -200,6 +211,15 @@ public final class LakehouseStack extends Stack {
                 .sid("WriteBronze")
                 .actions(List.of("s3:PutObject"))
                 .resources(List.of(bucket.arnForObjects("bronze/*")))
+                .build());
+        // GetParameter only (the handler reads one parameter with decryption). No kms:Decrypt: the SecureString uses
+        // the AWS managed key aws/ssm, which "has Decrypt permission for all IAM principals within the AWS account".
+        // A customer managed key would need kms:Decrypt on that key.
+        // https://docs.aws.amazon.com/systems-manager/latest/userguide/sysman-paramstore-access.html
+        ingestion.addToRolePolicy(PolicyStatement.Builder.create()
+                .sid("ReadAemetApiKey")
+                .actions(List.of("ssm:GetParameter"))
+                .resources(List.of(ssmParameterArn(aemetApiKeyParameter)))
                 .build());
 
         athenaWorkGroup = createAthenaWorkGroup();
@@ -357,6 +377,17 @@ public final class LakehouseStack extends Stack {
                     bedrock + "*::foundation-model/" + profile.group(2));
         }
         return List.of(bedrock + getRegion() + "::foundation-model/" + modelId);
+    }
+
+    /**
+     * ARN of the parameter {@code name}: {@code arn:<partition>:ssm:<region>:<account>:parameter/<name>}, with the
+     * leading slash of a hierarchical name dropped, so {@code /a/b} gives {@code parameter/a/b}, as in the
+     * Parameter Store IAM examples.
+     * https://docs.aws.amazon.com/systems-manager/latest/userguide/sysman-paramstore-access.html
+     */
+    String ssmParameterArn(String name) {
+        String path = name.startsWith("/") ? name.substring(1) : name;
+        return "arn:" + getPartition() + ":ssm:" + getRegion() + ":" + getAccount() + ":parameter/" + path;
     }
 
     /**

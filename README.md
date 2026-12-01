@@ -41,13 +41,16 @@ mvn -B verify
 ```
 
 ## Deploy
-Requires Node.js and the AWS CDK CLI, plus an AWS profile. The budget stack (1 USD alert) goes first: it needs
-no bootstrap, so it exists before anything else.
+Requires Node.js and the AWS CDK CLI, plus an AWS profile. The budget stack (1 USD alert) goes right after
+`cdk bootstrap`, before any lakehouse resource (its custom resource has a Lambda asset, ADR-005).
 ```bash
 mvn -B package
 cd infra
-cdk deploy LakehouseBudget -c alertEmail=<your email>
 cdk bootstrap                                 # once per account and region
+cdk deploy LakehouseBudget -c alertEmail=<your email>
+aws ssm put-parameter --name /spain-energy-lakehouse/aemet-api-key \
+  --type SecureString --value <AEMET key>     # once; CloudFormation cannot create a SecureString
+                                              # keep the key out of shell history: see infra/CLAUDE.md
 cdk deploy Lakehouse -c alertEmail=<your email>
 ```
 Then confirm the SNS subscription email. Details: [infra/CLAUDE.md](infra/CLAUDE.md).

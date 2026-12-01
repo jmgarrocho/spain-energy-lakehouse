@@ -17,7 +17,10 @@ run.
   emr-serverless`.
 
 ## Next steps
-1. When the quota is approved: `cdk deploy Lakehouse -c alertEmail=<email>` (without `-c emr=false`), which adds
+1. Before the next `cdk deploy Lakehouse`: create the AEMET key parameter (step 11). Since #35 (merged into this
+   branch) the pipeline ends with `IngestWeather`; without the parameter every execution, the 06:00 schedule
+   included, fails there and sends the alert. After the deploy, run the AEMET smoke check (step 12).
+   When the quota is approved: `cdk deploy Lakehouse -c alertEmail=<email>` (without `-c emr=false`), which adds
    the EMR Serverless application and the Spark states. If it is refused, decide whether to move to the Paid plan.
 2. Enable Bedrock model access for `bedrockModelId` in the console (step 7); check the EU inference profile is
    offered in the project's region, else pass `-c bedrockModelId=<id>`. Independent of the quota.
@@ -49,6 +52,8 @@ run.
 | 8 | Transform run 1, `{"dates": ["2026-10-25"], "transform": true}` | _pending_ |
 | 9 | Transform run 2, same input | _pending_ |
 | 10 | Saved queries: `timestamp_offset_check`, view DDL, the others | _pending_ |
+| 11 | AEMET key parameter (#35), before the next Lakehouse deploy: SecureString `/spain-energy-lakehouse/aemet-api-key` created by hand (`infra/CLAUDE.md`, deploy order step 3) | _pending_ |
+| 12 | AEMET smoke check after that deploy: `{}` ends `EachDay` -> `IngestWeather` -> `Done` and writes `bronze/aemet/climatology-daily/date=<today in Spain - 5>/` (first real check of the SSM read without `kms:Decrypt` and of AEMET from Lambda) | _pending_ |
 
 ## Measured results
 | Check | Expected | Run 1 | Run 2 |
