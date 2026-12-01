@@ -120,7 +120,8 @@ public final class LakehouseStack extends Stack {
             String alertEmail,
             Jars jars,
             String bedrockModelId,
-            String aemetApiKeyParameter) {
+            String aemetApiKeyParameter,
+            boolean emr) {
         super(scope, id, props);
         Objects.requireNonNull(jars, "jars");
         Objects.requireNonNull(bedrockModelId, "bedrockModelId");
@@ -227,7 +228,8 @@ public final class LakehouseStack extends Stack {
         insights = createInsightsFunction(jars.insights(), bedrockModelId);
 
         sparkJobRole = createSparkJobRole();
-        sparkJobs = new SparkJobs(this, "SparkJobs", jars.sparkJobs(), sparkJobRole);
+        // No EMR Serverless application with `-c emr=false`: its vCPU quota can be 0 (ADR-006, decided in #33).
+        sparkJobs = emr ? new SparkJobs(this, "SparkJobs", jars.sparkJobs(), sparkJobRole) : null;
         pipeline = new DailyPipeline(this, "DailyPipeline", ingestion, insights, failures, sparkJobs, bucket);
 
         // EventBridge Scheduler evaluates the cron in Europe/Madrid, so 06:00 stays 06:00 local on DST days.
@@ -458,6 +460,7 @@ public final class LakehouseStack extends Stack {
         return sparkJobRole;
     }
 
+    /** The Spark jobs, or {@code null} when the stack was built with {@code -c emr=false}. */
     public SparkJobs sparkJobs() {
         return sparkJobs;
     }

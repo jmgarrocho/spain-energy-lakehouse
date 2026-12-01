@@ -62,8 +62,17 @@ class IngestionHandlerLocalStackIT {
     private static final AtomicInteger BUCKET_SEQ = new AtomicInteger();
 
     @Container
-    static final LocalStackContainer LOCALSTACK = new LocalStackContainer(
-            DockerImageName.parse(System.getProperty("localstack.image", "localstack/localstack:4.12")));
+    static final LocalStackContainer LOCALSTACK =
+            new LocalStackContainer(localStackImage(System.getProperty("localstack.image")));
+
+    /**
+     * The image from {@code -Dlocalstack.image} (default {@code localstack/localstack:4.12}), declared a compatible
+     * substitute so a LocalStack-compatible emulator such as Floci ({@code floci/floci:2.6.0}, #38) is accepted.
+     */
+    static DockerImageName localStackImage(String configured) {
+        String image = configured == null || configured.isBlank() ? "localstack/localstack:4.12" : configured;
+        return DockerImageName.parse(image).asCompatibleSubstituteFor("localstack/localstack");
+    }
 
     private static Path shadedJar;
     private static URI s3Endpoint;
