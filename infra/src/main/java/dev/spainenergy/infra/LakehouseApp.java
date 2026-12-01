@@ -2,7 +2,10 @@ package dev.spainenergy.infra;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.Locale;
 import java.util.Objects;
+import java.util.regex.Pattern;
 import software.amazon.awscdk.App;
 import software.amazon.awscdk.CliCredentialsStackSynthesizer;
 import software.amazon.awscdk.Environment;
@@ -13,7 +16,9 @@ import software.amazon.awscdk.StackProps;
  * Optional context: {@code ingestionJar}, the shaded ingestion jar (default: the one {@code mvn package} builds for
  * the project version); {@code sparkJobsJar}, the shaded Spark jobs jar (default: the {@code -all} jar of {@code
  * spark-jobs}); {@code insightsJar}, the shaded insights jar; {@code bedrockModelId}, the Bedrock model or inference
- * profile id of the daily summary (default {@link LakehouseStack#DEFAULT_BEDROCK_MODEL_ID}).
+ * profile id of the daily summary (default {@link LakehouseStack#DEFAULT_BEDROCK_MODEL_ID}); {@code
+ * aemetApiKeyParameter}, the name of the SSM SecureString with the AEMET key (default {@link
+ * LakehouseStack#DEFAULT_AEMET_API_KEY_PARAMETER}).
  * Account and region come from the CLI profile ({@code CDK_DEFAULT_ACCOUNT}, {@code CDK_DEFAULT_REGION}); nothing
  * account-specific is committed.
  */
@@ -24,6 +29,17 @@ public final class LakehouseApp {
     static final String SPARK_JOBS_JAR = "sparkJobsJar";
     static final String INSIGHTS_JAR = "insightsJar";
     static final String BEDROCK_MODEL_ID = "bedrockModelId";
+    static final String AEMET_API_KEY_PARAMETER = "aemetApiKeyParameter";
+    /**
+     * Longest name accepted here. The API allows 1011 characters including the ARN prefix
+     * ({@code arn:aws:ssm:<region>:<account>:parameter/}, about 45-60 characters); 900 leaves room for any region.
+     * https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_PutParameter.html
+     */
+    static final int MAX_PARAMETER_NAME_LENGTH = 900;
+    /** Parameter Store hierarchies have at most 15 levels (same page). */
+    static final int MAX_PARAMETER_LEVELS = 15;
+    /** One name segment: {@code a-zA-Z0-9_.-} only (same page). */
+    private static final Pattern PARAMETER_SEGMENT = Pattern.compile("[a-zA-Z0-9_.\\-]+");
     /** Set by exec-maven-plugin (infra/pom.xml) to {@code ${project.version}}, so no version is repeated here. */
     static final String VERSION_PROPERTY = "lakehouse.version";
 
@@ -106,6 +122,7 @@ public final class LakehouseApp {
         requireJar("Spark jobs", sparkJobsJar);
         requireJar("Insights", insightsJar);
         String modelId = bedrockModelId(app);
+        String aemetKeyParameter = aemetApiKeyParameter(context(app, AEMET_API_KEY_PARAMETER));
         StackProps props = StackProps.builder().env(targetEnvironment()).build();
         // The budget has no assets, so it deploys with the CLI credentials and needs no `cdk bootstrap`:
         // it can exist before any other deploy, the CDKToolkit bootstrap stack included.
@@ -121,7 +138,8 @@ public final class LakehouseApp {
                 props,
                 email,
                 new LakehouseStack.Jars(ingestionJar, sparkJobsJar, insightsJar),
-                modelId);
+                modelId,
+                aemetKeyParameter);
         lakehouse.addStackDependency(budget);
         return new Stacks(budget, lakehouse);
     }
@@ -152,6 +170,40 @@ public final class LakehouseApp {
                     + id);
         }
         return id;
+    }
+
+    /**
+     * The {@code aemetApiKeyParameter} context, or {@link LakehouseStack#DEFAULT_AEMET_API_KEY_PARAMETER} when absent
+     * or blank. A name that Parameter Store would refuse fails synth, so a typo never becomes an IAM resource that
+     * only fails at the first AEMET run (#35). Rules from the PutParameter API reference: segments of
+     * {@code a-zA-Z0-9_.-}, a leading {@code /} when the name has a hierarchy, at most 15 levels, no {@code aws} or
+     * {@code ssm} prefix (case-insensitive), no spaces; an ARN is refused.
+     * https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_PutParameter.html
+     *
+     * @throws IllegalArgumentException if the name is not a valid parameter name
+     */
+    static String aemetApiKeyParameter(String contextValue) {
+        if (contextValue == null || contextValue.isBlank()) {
+            return LakehouseStack.DEFAULT_AEMET_API_KEY_PARAMETER;
+        }
+        String name = contextValue.strip();
+        String path = name.startsWith("/") ? name.substring(1) : name;
+        String[] segments = path.split("/", -1);
+        boolean valid = name.length() <= MAX_PARAMETER_NAME_LENGTH
+                && (segments.length == 1 || name.startsWith("/"))
+                && segments.length <= MAX_PARAMETER_LEVELS
+                && Arrays.stream(segments)
+                        .allMatch(seg -> PARAMETER_SEGMENT.matcher(seg).matches())
+                && !segments[0].toLowerCase(Locale.ROOT).startsWith("aws")
+                && !segments[0].toLowerCase(Locale.ROOT).startsWith("ssm");
+        if (!valid) {
+            throw new IllegalArgumentException("Context value '" + AEMET_API_KEY_PARAMETER + "' must be an SSM"
+                    + " parameter name (e.g. " + LakehouseStack.DEFAULT_AEMET_API_KEY_PARAMETER
+                    + "): letters, digits, _ . - and / between levels, a leading / for a hierarchy, at most "
+                    + MAX_PARAMETER_LEVELS + " levels and " + MAX_PARAMETER_NAME_LENGTH
+                    + " characters, no aws/ssm prefix, not an ARN: " + name);
+        }
+        return name;
     }
 
     private static String alertEmail(App app) {

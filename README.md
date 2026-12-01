@@ -48,6 +48,9 @@ mvn -B package
 cd infra
 cdk deploy LakehouseBudget -c alertEmail=<your email>
 cdk bootstrap                                 # once per account and region
+aws ssm put-parameter --name /spain-energy-lakehouse/aemet-api-key \
+  --type SecureString --value <AEMET key>     # once; CloudFormation cannot create a SecureString
+                                              # keep the key out of shell history: see infra/CLAUDE.md
 cdk deploy Lakehouse -c alertEmail=<your email>
 ```
 Then confirm the SNS subscription email. Details: [infra/CLAUDE.md](infra/CLAUDE.md).

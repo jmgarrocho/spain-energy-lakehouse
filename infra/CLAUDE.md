@@ -3,7 +3,7 @@
 Two stacks, built by `LakehouseApp`:
 - `LakehouseBudget`: monthly 1 USD cost budget, email on actual or forecasted spend over 100 %.
 - `Lakehouse` (depends on the budget stack, so `cdk deploy --all` creates the budget first): S3 lake bucket
-  (`bronze/`, `silver/`, `gold/`), Glue databases `silver` and `gold`, ingestion Lambda, the `DailyPipeline`
+  (`bronze/`, `silver/`, `gold/`), Glue databases `silver` and `gold`, ingestion Lambda (REE and AEMET), the `DailyPipeline`
   state machine, the Spark jobs (`SparkJobs`: EMR Serverless application, the `spark-jobs` `-all` jar as an S3 asset,
   `SparkJobRole`), the insights Lambda and the Athena workgroup `lakehouse` (#26), daily EventBridge Scheduler
   schedule, SQS failure queue, alarm and SNS email topic.
@@ -14,10 +14,20 @@ Rules:
   project version. Optional `bedrockModelId` (default `eu.anthropic.claude-haiku-4-5-20251001-v1:0`, the EU Claude
   Haiku 4.5 inference profile; unverified until the demo run). It must be a model id or a system inference profile
   id: an ARN or a value with `/` fails synth (decided in #26).
+  Optional `aemetApiKeyParameter` (default `/spain-energy-lakehouse/aemet-api-key`): the name of the SSM
+  SecureString with the AEMET key (#35). A name Parameter Store would refuse (characters outside `a-zA-Z0-9_.-/`,
+  a hierarchy without a leading `/`, more than 15 levels or 900 characters, an `aws`/`ssm` prefix, an ARN) fails synth.
   Account and region come from the CLI profile (`CDK_DEFAULT_ACCOUNT`, `CDK_DEFAULT_REGION`).
 - Cost: no VPC on Lambdas, every log group `RetentionDays.ONE_WEEK`, no Glue jobs, no MWAA. Tests enforce the first two.
 - IAM: explicit `PolicyStatement`s, no `grantReadWrite`-style helpers that add extra actions; the Spark role never
   gets `glue:CreateDatabase`/`DeleteDatabase` (CDK owns the databases, decided in #6).
+- AEMET key (#35): the ingestion Lambda gets `AEMET_API_KEY_PARAMETER` (the parameter name, never the key) and
+  `ssm:GetParameter` on that one parameter ARN only (`arn:<partition>:ssm:<region>:<account>:parameter/<name without
+  the leading slash>`). No `kms:Decrypt`: the SecureString uses the AWS managed key `aws/ssm`, which "has Decrypt
+  permission for all IAM principals within the AWS account" (Parameter Store access docs). A customer managed key
+  would need `kms:Decrypt` on that key. CloudFormation cannot create a SecureString, so the parameter is created by
+  hand before the deploy (deploy order below); CDK only references its name, so a deploy without it succeeds and
+  every execution then fails at `IngestWeather`.
 - The bucket and both Glue databases are `RETAIN`: after deleting the stack, delete the databases by hand (or
   `cdk import` them) before deploying again (decided in #5).
 - `DailyPipeline` (#9): Standard state machine started by the schedule with `{}`. Optional input
@@ -48,6 +58,20 @@ Rules:
   for Lambda service errors (fast: 2 s, x2, 6 retries), then a slow one for throttling and REE outages (30 s, x2,
   3 retries), decided in #9. Failure alerts: an EventBridge rule on
   FAILED / TIMED_OUT / ABORTED executions sends to the failure queue (a `Catch` cannot see timeouts or aborts).
+  `IngestWeather` (#35): after every day of the `Map` succeeds, the execution invokes the ingestion Lambda once with
+  exactly `{"source": "aemet"}` (no date: today in Spain minus 5, the newest day AEMET has published, #4), whatever
+  the input, demo and backfill runs included. Same retriers as `Ingest` (AEMET 429 and 5xx are
+  `SourceUnavailableException`; SSM errors are not retried, #4). After REE on purpose: an AEMET failure never blocks
+  REE or the Spark jobs, it fails the execution afterwards and sends the same alert. No `transform` for weather yet.
+  A pipeline step, not a second schedule: a schedule invokes the Lambda asynchronously (unverified), and with async
+  retries 0 and no destination a failure would go unnoticed. Never make the Lambda the direct target of an
+  EventBridge rule either (`source` clash, #4). Each invocation runs one source, so the 120 s timeout covers SSM
+  (at most 10 s) + 2 x 30 s + S3.
+  The next run ingests the next day, so a day missed by a failed run (AEMET down, or REE failing first) is not
+  picked up again: ingest it alone (ask first; it is an `aws` command and calls AEMET):
+  `aws lambda invoke --function-name <IngestionFunction name> --payload '{"source": "aemet", "date": "YYYY-MM-DD"}'
+  --cli-binary-format raw-in-base64-out out.json`. Same date, same key: idempotent. A date newer than today in Spain
+  minus 5 fails before any call.
   Run a backfill by hand: `aws stepfunctions start-execution --state-machine-arn <arn> --input '{"dates": [...]}'`.
 - EMR Serverless (#10): `emr-7.14.0` (Spark 3.5.8 per the release page, unverified until the first run;
   `spark-jobs` compiles against 3.5.10), ARM64, no network configuration (no VPC, so no NAT),
@@ -94,10 +118,17 @@ Commands (from `infra/`, after `mvn -B package` at the root so the ingestion, Sp
   1. `cdk deploy LakehouseBudget -c alertEmail=<email>`: `CliCredentialsStackSynthesizer`, no bootstrap needed,
      so the budget exists before any other deploy (decided in #5; a test checks it).
   2. `cdk bootstrap` once per account and region (the `CDKToolkit` stack: staging bucket for the Lambda and Spark jars).
-  3. `cdk deploy Lakehouse -c alertEmail=<email>`.
+  3. Create the AEMET key parameter once (#35; ask first, it is an `aws` command; free on the standard tier):
+     `aws ssm put-parameter --name /spain-energy-lakehouse/aemet-api-key --type SecureString --value <key>`
+     with the key from AEMET OpenData. Do not paste the key into the chat or a file in the repo; type it in your
+     own terminal (it ends up in the shell history: clear it, or use `--value file://<path outside the repo>`).
+     To rotate it, add `--overwrite`; the Lambda caches the key per container, so then update its configuration
+     or wait for a cold start (#4).
+  4. `cdk deploy Lakehouse -c alertEmail=<email>`.
   After the first deploy, confirm the SNS subscription email (budget emails need no confirmation, unverified).
-  Then smoke-test the pipeline once (ask first; it calls REE and writes bronze): start an execution with `{}` and one
-  with `{"dates": ["2025-10-26"]}`, and one with `{"dates": []}` that must fail as `InvalidInput` and send the email.
+  Then smoke-test the pipeline once (ask first; it calls REE and AEMET and writes bronze): start an execution with
+  `{}` and one with `{"dates": ["2025-10-26"]}` (both must also write `bronze/aemet/.../date=<today in Spain - 5>/`),
+  and one with `{"dates": []}` that must fail as `InvalidInput` and send the email.
   This is the only check of the intrinsics (`States.StringToJson('[null]')`, `States.JsonMerge` with
   `$$.Execution.Input`, a null `date` reaching the Lambda) against the real service: `AslSimulator` only checks the
   definition against our reading of the spec (decided in #9).

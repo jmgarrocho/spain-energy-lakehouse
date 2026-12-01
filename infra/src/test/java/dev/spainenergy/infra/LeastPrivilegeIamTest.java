@@ -56,10 +56,14 @@ class LeastPrivilegeIamTest {
     }
 
     @Test
-    void ingestionRoleHasNothingBeyondBronzeWrite() {
+    void ingestionRoleHasNothingBeyondBronzeWriteAndTheAemetKeyRead() {
         // Since #9 the Lambda has no DLQ of its own (failures are handled by the state machine), so no sqs:SendMessage.
+        // Since #35 it also reads the AEMET API key: one ssm:GetParameter, checked in detail in
+        // AemetIngestionLambdaTest.
         for (Grant g : grantsOf(template, roleIdOfFunction(template, ingestionFunctionId(template)))) {
-            assertEquals("s3:PutObject", g.action(), "unexpected ingestion permission: " + g);
+            assertTrue(
+                    g.action().equals("s3:PutObject") || g.action().equals("ssm:GetParameter"),
+                    "unexpected ingestion permission: " + g);
         }
     }
 
