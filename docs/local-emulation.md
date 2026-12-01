@@ -18,6 +18,7 @@ It does not replace the real AWS demo run (#33).
 **Recommendation:** Floci is good enough for a local demo of ingestion → bronze → silver → gold and for the ITs.
 It is not a faithful Athena: queries need Trino (or real Athena) to be checked. Follow-up stories, in order:
 1. A `docker compose` local demo (Floci + the scripts below), with a Trino container for the saved queries.
+   Done in #40: see [Run locally](../README.md#run-locally) and [Trino on Floci](#trino-on-floci-40) below.
 2. Switch the ITs' default image to Floci only if `localstack/localstack:4.12` stops working (decided in #38: keep
    LocalStack as the default for now). Until then `-Pfloci` runs them on Floci; the switch is one property.
 
@@ -147,6 +148,41 @@ in the demo run (#33).
 
 Ad hoc counts, filters and `GROUP BY` work. Floci's Athena is good for smoke checks, not for validating the SQL we
 run in AWS: that needs Trino (follow-up) or the real demo (#33).
+
+## Trino on Floci (#40)
+
+`scripts/local/demo.sh` ([Run locally](../README.md#run-locally)) runs the same pipeline with `docker compose`:
+Floci and `trinodb/trino:483`, whose Iceberg catalog is of type `glue` on Floci's Glue and S3
+(`docker/trino/catalog/iceberg.properties`; property names from the Trino docs). Measured on 2026-12-01, same
+machine as above, from a fresh compose stack:
+
+- The ingestion Lambda reaches Floci from inside the compose network: Floci puts the containers it starts on it
+  (`FLOCI_SERVICES_DOCKER_NETWORK`) and labels them `floci_namespace=lakehouse-local`
+  (`FLOCI_DOCKER_RESOURCE_NAMESPACE`), which `down.sh` uses to remove them. Both keys were found in the Floci binary,
+  not in its docs (unverified beyond this run).
+- Cleanup, checked directly (decided at review): before `down.sh`, the Lambda container (listed by its image,
+  `public.ecr.aws/lambda/java:21`) and Floci's ECR registry container carry `floci_namespace=lakehouse-local`, and
+  so do Floci's two volumes (Lambda code, registry data). After `down.sh`: no container, volume or network named
+  `lakehouse-local` is left. No DuckDB container appears: the demo queries through Trino, not Floci's Athena.
+  `down.sh` stops Floci before removing them, so it cannot start a new one in between.
+- **All 7 saved queries run unchanged on Trino** (2 of 7 on Floci's DuckDB, section 5), the view
+  `gold.demand_hourly_wide` included: Trino stores it in Floci's Glue. `daily_profile` and `timestamp_offset_check`
+  return 25 rows with local hour 2 twice (offset 120, then 60). `timestamp_offset_check` shows
+  `timestamp(6) with time zone` and ISO strings ending in `Z`; `files_per_partition` shows 1 data file and
+  0 delete files for the day.
+- A second `demo.sh` on the same containers gives the same counts (silver 1200, gold 100, `hours_in_day` 25);
+  `gold.fact_demand_hourly$snapshots` shows `append` +100, then `overwrite` +100 / −100.
+- A whole run takes about 2 minutes with the images already pulled (2 min 19 s from a fresh compose stack,
+  1 min 45 s on the same containers; deploy ≈40 s, each Spark job ≈30 s); the first run on a machine also pulls
+  Floci, Trino (over 1 GB) and the Lambda Java 21 base image.
+
+Trino 483 is not Athena: a query that runs here may still fail on Athena's engine version (#33 checks it).
+
+With `AEMET_API_KEY` set, `demo.sh` stores the key in Floci's SSM and runs the `DailyPipeline` state machine
+(REE, then AEMET for today in Spain minus 5) instead of invoking the Lambda: **unverified**, no key was available in
+#40 (decided at review). Known rough edges, left until it can be tested: `run-pipeline.sh` waits up to 30 s for a
+failure-queue message even on success; the report does not name the AEMET day; the key is passed as a command-line
+argument, so it shows in the local process list while `aws ssm put-parameter` runs.
 
 ## Risks and notes
 

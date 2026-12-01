@@ -1,0 +1,55 @@
+# Local demo (#40): Floci emulates AWS, Trino queries the Iceberg tables through Floci's Glue and S3.
+# Start it with scripts/local/demo.sh and remove it with scripts/local/down.sh (README, "Run locally").
+# Both ports are bound to 127.0.0.1 only: Floci's API accepts any keys and can start containers through the
+# Docker socket, so it must never be reachable from other machines.
+name: lakehouse-local
+
+services:
+  floci:
+    # Set by scripts/local/lib.sh from floci.image in the parent pom.xml, so the version lives in one place.
+    image: ${FLOCI_IMAGE:?run through scripts/local/demo.sh or down.sh, which read floci.image from pom.xml}
+    container_name: lakehouse-floci
+    ports:
+      - "127.0.0.1:4566:4566"
+    environment:
+      # Lambda and Athena (DuckDB) containers that Floci starts join this network, so they reach Floci as floci:4566.
+      FLOCI_SERVICES_DOCKER_NETWORK: lakehouse-local
+      FLOCI_HOSTNAME: floci
+      # Label (floci_namespace) and name part of every container and volume Floci creates: down.sh removes them by it.
+      FLOCI_DOCKER_RESOURCE_NAMESPACE: lakehouse-local
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - floci-data:/app/data
+    # The image's own probe (bash, the image has no curl), declared here so a Floci bump without it fails clearly.
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/healthcheck.sh"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+    networks: [lakehouse]
+
+  trino:
+    image: trinodb/trino:483
+    container_name: lakehouse-trino
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./docker/trino/catalog/iceberg.properties:/etc/trino/catalog/iceberg.properties:ro
+    healthcheck:
+      test: ["CMD", "/usr/lib/trino/bin/health-check"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+    depends_on:
+      floci:
+        condition: service_healthy
+    networks: [lakehouse]
+
+networks:
+  lakehouse:
+    name: lakehouse-local
+
+volumes:
+  floci-data:
