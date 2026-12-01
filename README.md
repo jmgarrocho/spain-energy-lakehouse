@@ -57,7 +57,7 @@ Then confirm the SNS subscription email. Details: [infra/CLAUDE.md](infra/CLAUDE
 
 ## Run locally
 The whole lakehouse on your machine, with no AWS account. Requires Docker (with Compose), Java (JDK 21+), Maven 3.9+,
-the AWS CLI v2 and the AWS CDK CLI (Node.js). The demo calls the public REE API.
+the AWS CLI v2, the AWS CDK CLI (Node.js) and `jq`. The demo calls the public REE API.
 ```bash
 scripts/local/demo.sh      # ~2 min once the images are pulled (the first run downloads a few GB); run it
                            # again to check that a re-run duplicates nothing
@@ -66,14 +66,16 @@ scripts/local/down.sh      # removes every container, network and volume of the 
 `demo.sh` starts [Floci](https://github.com/floci-io/floci) (an AWS emulator) and [Trino](https://trino.io) with
 `docker compose`, deploys the `Lakehouse` stack to Floci (`-c emr=false`), ingests 2026-10-25 (the 25-hour DST day)
 with the real ingestion Lambda, runs the Spark jobs bronze → silver → gold in a local JVM, and runs every saved
-Athena query on Trino, the engine behind Athena. The result is in `target/local-demo/report.md`; the demo fails if
-silver, gold or the DST hours are wrong, or if any saved query fails on Trino. With `AEMET_API_KEY` set, the key goes to the emulated SSM and the whole
+Athena query on Trino, the engine behind Athena. Then the insights Lambda writes the daily summary with a local
+LLM ([Ollama](https://ollama.com), `qwen2.5:1.5b`, CPU only) instead of Bedrock, reading gold through Trino; the
+report shows the summary and recomputes two of its facts in SQL from gold. The result is in `target/local-demo/report.md`; the demo fails if
+silver, gold or the DST hours are wrong, if any saved query fails on Trino, or if the summary fails or its facts
+disagree with gold. With `AEMET_API_KEY` set, the key goes to the emulated SSM and the whole
 Step Functions pipeline runs, AEMET included; without it, AEMET is skipped.
 
 Every AWS call goes to Floci with dummy keys and the AWS config files replaced, so nothing can reach a real account;
-both ports listen on 127.0.0.1 only. Emulated: S3, Lambda, Step Functions, SQS, SNS, SSM, Glue, CloudFormation.
-Still needs AWS (demo run, #33): EMR Serverless (the Spark jobs run locally instead), Bedrock and the insights
-summary, IAM enforcement (policies are stored, not checked), the budget, and real Athena (Trino and Athena can
+every port (Floci 4566, Trino 8080, Ollama 11434) listens on 127.0.0.1 only. Emulated: S3, Lambda, Step Functions, SQS, SNS, SSM, Glue, CloudFormation.
+Still needs AWS (demo run, #33): EMR Serverless (the Spark jobs run locally instead), Bedrock (Ollama locally), IAM enforcement (policies are stored, not checked), the budget, and real Athena (Trino and Athena can
 differ). Details: [docs/local-emulation.md](docs/local-emulation.md).
 
 ## How it is built

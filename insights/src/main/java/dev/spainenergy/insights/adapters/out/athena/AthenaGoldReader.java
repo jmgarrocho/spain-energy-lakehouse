@@ -1,17 +1,11 @@
 package dev.spainenergy.insights.adapters.out.athena;
 
-import dev.spainenergy.domain.Megawatts;
 import dev.spainenergy.domain.SpanishDay;
+import dev.spainenergy.insights.adapters.out.GoldQuery;
+import dev.spainenergy.insights.adapters.out.GoldRows;
 import dev.spainenergy.insights.ports.DemandSeries;
 import dev.spainenergy.insights.ports.GoldDemandReader;
-import dev.spainenergy.insights.ports.HourlyDemand;
 import java.time.Duration;
-import java.time.Instant;
-import java.time.ZonedDateTime;
-import java.time.format.DateTimeFormatter;
-import java.time.format.DateTimeParseException;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Objects;
 import software.amazon.awssdk.services.athena.AthenaClient;
 import software.amazon.awssdk.services.athena.model.Datum;
@@ -26,20 +20,11 @@ import software.amazon.awssdk.services.athena.model.StartQueryExecutionRequest;
 import software.amazon.awssdk.services.athena.model.StopQueryExecutionRequest;
 
 /**
- * Reads a day of gold through Athena: start the query, poll until it ends, read every result page.
- * The query filters on {@code date_key}, the fact's partition column, so Athena scans one partition
- * (see {@code docs/model/gold.md}). Polling is bounded by {@code maxPolls}: past it the query is stopped and the
+ * Reads a day of gold through Athena: start {@link GoldQuery} (one {@code date_key} partition), poll until it ends,
+ * read every result page and parse the cells with {@link GoldRows}. Polling is bounded by {@code maxPolls}: past it the query is stopped and the
  * read fails with the query id (decided in #12), so a stuck query neither runs on nor ends in a bare Lambda timeout.
  */
 public final class AthenaGoldReader implements GoldDemandReader {
-
-    private static final String QUERY = """
-            SELECT to_iso8601(f.hour_start_utc) AS hour_start_utc, s.series_code, f.avg_demand_mw, f.min_demand_mw, f.max_demand_mw,
-                   f.interval_count
-            FROM gold.fact_demand_hourly f
-            JOIN gold.dim_series s ON s.series_key = f.series_key
-            WHERE f.date_key = %d AND s.series_code IN ('real', 'forecasted')
-            ORDER BY f.hour_start_utc, s.series_code""";
 
     private final AthenaClient athena;
     private final String workgroup;
@@ -68,11 +53,9 @@ public final class AthenaGoldReader implements GoldDemandReader {
     public DemandSeries read(SpanishDay day) {
         String queryId = start(day);
         awaitSuccess(queryId);
-        List<HourlyDemand> real = new ArrayList<>();
-        List<HourlyDemand> forecasted = new ArrayList<>();
+        GoldRows rows = new GoldRows("Athena");
         String nextToken = null;
         boolean header = true;
-        int rowNumber = 0;
         do {
             GetQueryResultsResponse page = athena.getQueryResults(GetQueryResultsRequest.builder()
                     .queryExecutionId(queryId)
@@ -83,31 +66,16 @@ public final class AthenaGoldReader implements GoldDemandReader {
                     header = false; // Athena returns the column names as the first row of the first page.
                     continue;
                 }
-                rowNumber++;
-                Cells cells = new Cells(row.data(), rowNumber);
-                HourlyDemand hour = new HourlyDemand(
-                        cells.instant(0, "hour_start_utc"),
-                        cells.megawatts(2, "avg_demand_mw"),
-                        cells.megawatts(3, "min_demand_mw"),
-                        cells.megawatts(4, "max_demand_mw"),
-                        cells.integer(5, "interval_count"));
-                String series = cells.text(1, "series_code");
-                switch (series) {
-                    case "real" -> real.add(hour);
-                    case "forecasted" -> forecasted.add(hour);
-                    default -> throw new IllegalStateException("Unexpected series '" + series + "' from Athena");
-                }
+                rows.add(row.data().stream().map(Datum::varCharValue).toList());
             }
             nextToken = page.nextToken();
         } while (nextToken != null);
-        return new DemandSeries(day, real, forecasted);
+        return rows.series(day);
     }
 
     private String start(SpanishDay day) {
-        // date_key is built from a validated date (digits only), so formatting it into the SQL is safe.
-        int dateKey = Integer.parseInt(day.date().format(DateTimeFormatter.BASIC_ISO_DATE));
         StartQueryExecutionRequest.Builder request = StartQueryExecutionRequest.builder()
-                .queryString(QUERY.formatted(dateKey))
+                .queryString(GoldQuery.sql(day))
                 .workGroup(workgroup);
         if (outputLocation != null) {
             request.resultConfiguration(
@@ -155,65 +123,6 @@ public final class AthenaGoldReader implements GoldDemandReader {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted while waiting for Athena", e);
-        }
-    }
-
-    /**
-     * The cells of one data row. A NULL, a missing cell or an unreadable value fails with the row number, its series
-     * and hour (as far as they are readable) and the column name (decided in #12).
-     */
-    private record Cells(List<Datum> data, int rowNumber) {
-
-        String text(int index, String column) {
-            String value = index < data.size() ? data.get(index).varCharValue() : null;
-            if (value == null) {
-                throw bad(column, "is NULL or missing");
-            }
-            return value;
-        }
-
-        Megawatts megawatts(int index, String column) {
-            String value = text(index, column);
-            try {
-                return Megawatts.of(Double.parseDouble(value));
-            } catch (IllegalArgumentException e) {
-                throw bad(column, "is not a valid megawatt value: '" + value + "'", e);
-            }
-        }
-
-        int integer(int index, String column) {
-            String value = text(index, column);
-            try {
-                return Integer.parseInt(value);
-            } catch (NumberFormatException e) {
-                throw bad(column, "is not an integer: '" + value + "'", e);
-            }
-        }
-
-        /** {@code to_iso8601} of a UTC timestamp, e.g. {@code 2025-01-15T00:00:00.000Z} (exact format unverified). */
-        Instant instant(int index, String column) {
-            String value = text(index, column);
-            try {
-                return ZonedDateTime.parse(value, DateTimeFormatter.ISO_DATE_TIME)
-                        .toInstant();
-            } catch (DateTimeParseException e) {
-                throw bad(column, "is not an ISO-8601 timestamp with offset: '" + value + "'", e);
-            }
-        }
-
-        private IllegalStateException bad(String column, String problem) {
-            return bad(column, problem, null);
-        }
-
-        private IllegalStateException bad(String column, String problem, Exception cause) {
-            return new IllegalStateException(
-                    "Gold row " + rowNumber + " (series=" + raw(1) + ", hour=" + raw(0) + ") from Athena: " + column
-                            + " " + problem,
-                    cause);
-        }
-
-        private String raw(int index) {
-            return index < data.size() ? data.get(index).varCharValue() : null;
         }
     }
 }

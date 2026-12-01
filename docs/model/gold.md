@@ -117,8 +117,9 @@ A new series in `dim_series` needs a new column in the view (re-run the DDL).
 - **insights daily summary (#12):** reads `fact_demand_hourly` joined to `dim_series` for `series_code IN ('real',
   'forecasted')` and one `date_key` (one partition), columns `hour_start_utc`, `avg_demand_mw`, `min_demand_mw`,
   `max_demand_mw` and `interval_count`. It pivots the two series in Java rather than through a wide view (ADR-002)
-  and fails unless both series have one row per hour of the day with `interval_count = 12`. Output:
-  [insights.md](insights.md).
+  and fails unless both series have one row per hour of the day with `interval_count = 12`. The SQL text
+  (`GoldQuery`) is the same on Athena in AWS and on Trino over JDBC in the local demo (#42), with the same
+  one-`date_key` pruning. Output: [insights.md](insights.md).
 
 - **Athena example queries (#13):** saved queries in the `lakehouse` workgroup (`infra/src/main/resources/athena/`):
   the view DDL, a daily profile in local time, forecast error per day (MAE, WAPE, bias as in `insights.md`, but an

@@ -4,25 +4,35 @@
 # 25-hour DST day). Run it again on the same containers to check idempotency; remove everything with down.sh.
 # Without AEMET_API_KEY, REE is ingested by invoking the ingestion Lambda directly and AEMET is skipped; with it, the
 # key goes to Floci's SSM and the whole DailyPipeline state machine runs (REE, then AEMET).
-set -euo pipefail
+# After gold, the deployed insights Lambda is pointed at Ollama and Trino (#42) and writes the daily summary; the
+# report shows it and checks its facts against gold. Needs jq. OLLAMA_MODEL picks another Ollama model.
+set -Eeuo pipefail
 DATE="${1:-2026-10-25}"
 # The date goes into SQL and JSON: check its format before anything starts (decided in #40).
 [[ $DATE =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "usage: demo.sh [YYYY-MM-DD] (got '$DATE')" >&2; exit 2; }
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 . "$ROOT/scripts/local/lib.sh"
+command -v jq >/dev/null || { echo "jq is required (reads the daily summary JSON)" >&2; exit 1; }
+# Small enough for CPU-only Docker on macOS (~1 GB download, unverified timing). Kept in the ollama-models volume.
+OLLAMA_MODEL="${OLLAMA_MODEL:-qwen2.5:1.5b}"
+# It goes to `ollama pull` and into JSON: same format check as the date (decided in #42 review).
+[[ $OLLAMA_MODEL =~ ^[A-Za-z0-9._:/-]+$ && $OLLAMA_MODEL != -* ]] \
+  || { echo "OLLAMA_MODEL must be an Ollama model tag such as qwen2.5:1.5b (got '$OLLAMA_MODEL')" >&2; exit 2; }
 REPORT="$ROOT/target/local-demo/report.md"
 REPORT_DIR="$(dirname "$REPORT")"
 # Clear the previous run first, so a run that fails half-way never leaves an older report saying OK.
 rm -rf "$REPORT_DIR"
 mkdir -p "$REPORT_DIR"
 echo "# Local demo report: run started $(date -u +%Y-%m-%dT%H:%M:%SZ), incomplete" >"$REPORT"
+# Any command that stops the run also marks the report, so a report without a FAILED line is a complete run (#42).
+trap 'echo; echo "FAILED: demo.sh stopped at line $LINENO (exit $?); this report is incomplete." >>"$REPORT"' ERR
 
 # The #38 spike's Floci (scripts/floci/start.sh) holds port 4566; it is not this demo's, so name it, never remove it.
 if [ -n "$(docker ps -q --filter name=^floci$)" ]; then
   echo "A 'floci' container from scripts/floci/start.sh (#38) holds port 4566. Remove it first: docker rm -f floci" >&2
   exit 1
 fi
-echo "== Starting Floci ($FLOCI_IMAGE) and Trino"
+echo "== Starting Floci ($FLOCI_IMAGE), Trino and Ollama"
 docker compose -f "$ROOT/docker-compose.yml" up -d --wait
 # Every aws/cdk command below goes to Floci: dummy keys, the AWS config and credentials files replaced by /dev/null.
 . "$ROOT/scripts/floci/env.sh"
@@ -91,12 +101,73 @@ cat "$REPORT"
 QUERIES_OK=true
 "$ROOT/scripts/local/trino-queries.sh" "$DATE_KEY" || QUERIES_OK=false
 
+echo "== Daily summary: insights Lambda with Ollama ($OLLAMA_MODEL) and gold through Trino"
+SUMMARY_OK=true
+dc() { docker compose -f "$ROOT/docker-compose.yml" "$@"; }
+# A no-op once the model is in the volume. Its progress bars are only shown if the pull fails.
+dc exec -T ollama ollama pull "$OLLAMA_MODEL" >"$REPORT_DIR/ollama-pull.log" 2>&1 \
+  || { tail -5 "$REPORT_DIR/ollama-pull.log" >&2; echo "ollama pull $OLLAMA_MODEL failed" >&2; exit 1; }
+INSIGHTS=$(aws cloudformation describe-stack-resources --stack-name Lakehouse --query \
+  "StackResources[?ResourceType=='AWS::Lambda::Function' && starts_with(LogicalResourceId,'InsightsFunction')].PhysicalResourceId" \
+  --output text)
+# The local variables replace the deployed ones (Athena and Bedrock): InsightsHandler then wires Ollama and Trino.
+# The Lambda container joins the compose network (#40), so it reaches both by service name.
+aws lambda update-function-configuration --function-name "$INSIGHTS" --environment "$(jq -cn \
+  --arg b "$BUCKET" --arg m "$OLLAMA_MODEL" \
+  '{Variables: {BUCKET_NAME: $b, OLLAMA_BASE_URL: "http://ollama:11434", OLLAMA_MODEL_NAME: $m,
+    TRINO_JDBC_URL: "jdbc:trino://trino:8080/iceberg"}}')" >/dev/null
+aws lambda wait function-updated --function-name "$INSIGHTS"
+OUT="$REPORT_DIR/insights-response.json"
+STARTED=$SECONDS
+ERROR=$(aws lambda invoke --function-name "$INSIGHTS" --cli-binary-format raw-in-base64-out \
+  --payload "{\"date\": \"$DATE\"}" "$OUT" --query FunctionError --output text \
+  --cli-read-timeout 240)  # above the Lambda timeout (180 s)
+ELAPSED=$((SECONDS - STARTED))
+SUMMARY_KEY="insights/daily_summary/local_date=$DATE/summary.json"
+SUMMARY_FILE="$REPORT_DIR/summary.json"
+{ echo; echo "## Daily summary (insights Lambda, Ollama + Trino)"; echo; } >>"$REPORT"
+if [ "$ERROR" != None ]; then
+  echo "Insights Lambda failed ($ERROR): $(<"$OUT")" >&2
+  echo "FAILED: the insights Lambda returned $ERROR (see insights-response.json)." >>"$REPORT"
+  SUMMARY_OK=false
+else
+  aws s3 cp "s3://$BUCKET/$SUMMARY_KEY" "$SUMMARY_FILE" >/dev/null
+  # The facts are computed in Java (ADR-003); two of them are recomputed here in SQL from gold. Same engine and tables
+  # as the Lambda's read, so this checks the Java arithmetic and the JSON, not the read path (decided in #42 review).
+  AVG_TRINO=$(trino --execute "SELECT avg(f.avg_demand_mw) FROM gold.fact_demand_hourly f
+    JOIN gold.dim_series s ON s.series_key = f.series_key WHERE f.date_key = $DATE_KEY AND s.series_code = 'real'")
+  AVG_SUMMARY=$(jq -r '.facts.avg_real_demand_mw' "$SUMMARY_FILE")
+  HOURS_SUMMARY=$(jq -r '.facts.hours_in_day' "$SUMMARY_FILE")
+  # Complete real hours in the gold fact, not dim_date.hours_in_day: both that and the summary come from
+  # SpanishDay.hours(), so only the fact grain can disagree (decided in #42 review). Works for any date.
+  HOURS_FACT=$(trino --execute "SELECT count(*) FROM gold.fact_demand_hourly f
+    JOIN gold.dim_series s ON s.series_key = f.series_key
+    WHERE f.date_key = $DATE_KEY AND s.series_code = 'real' AND f.interval_count = 12")
+  AVG_CHECK=$(awk -v a="$AVG_SUMMARY" -v b="$AVG_TRINO" 'BEGIN { d = a - b; if (d < 0) d = -d; print (d < 0.001 ? "OK" : "FAILED") }')
+  HOURS_CHECK=$([ "$HOURS_SUMMARY" = "$HOURS_FACT" ] && echo OK || echo FAILED)
+  [ "$AVG_CHECK" = OK ] && [ "$HOURS_CHECK" = OK ] || SUMMARY_OK=false
+  {
+    echo "\`s3://$BUCKET/$SUMMARY_KEY\`, model \`$(jq -r .model_id "$SUMMARY_FILE")\`," \
+      "prompt \`$(jq -r .prompt_version "$SUMMARY_FILE")\`, Lambda invocation ${ELAPSED} s."
+    echo
+    echo "> $(jq -r .summary "$SUMMARY_FILE" | tr '\n' ' ')"
+    echo
+    echo "Unverified numbers (in the text, not in the facts; a warning, not a failure): $(jq -c .unverified_numbers "$SUMMARY_FILE")"
+    echo
+    echo "| Fact check | Summary | Recomputed in SQL from gold | Result |"
+    echo "|---|---|---|---|"
+    echo "| \`facts.hours_in_day\` vs complete \`real\` hours in the fact | $HOURS_SUMMARY | $HOURS_FACT | $HOURS_CHECK |"
+    echo "| \`facts.avg_real_demand_mw\` | $AVG_SUMMARY | $AVG_TRINO | $AVG_CHECK |"
+  } >>"$REPORT"
+fi
+sed -n '/^## Daily summary/,$p' "$REPORT"
+
 COUNTS_OK=true
 if [ "$DATE" = 2026-10-25 ] && { [ "$SILVER" != "$EXP_SILVER" ] || [ "$GOLD" != "$EXP_GOLD" ] || [ "$HOURS" != "$EXP_HOURS" ]; }; then
   echo "Wrong row counts: silver $SILVER (expected 1200), gold $GOLD (expected 100), hours_in_day $HOURS (expected 25)" >&2
   COUNTS_OK=false
 fi
-if [ "$COUNTS_OK" = false ] || [ "$QUERIES_OK" = false ]; then
+if [ "$COUNTS_OK" = false ] || [ "$QUERIES_OK" = false ] || [ "$SUMMARY_OK" = false ]; then
   echo "Demo FAILED: see $REPORT" >&2
   exit 1
 fi

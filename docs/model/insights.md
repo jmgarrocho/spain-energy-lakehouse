@@ -32,7 +32,7 @@ built from all 12 five-minute values. Otherwise nothing is written and the run f
 | `facts.forecast_wape_percent` | number | % | `Σ|real − forecasted| / Σ real × 100` (WAPE, not MAPE) |
 | `facts.forecast_bias_mw` | number | MW | `mean(real − forecasted)`: positive = forecast too low (ADR-002 sign) |
 | `summary` | string | | The LLM paragraph (English, at most 120 words asked) |
-| `model_id` | string | | Configured Bedrock model or inference profile id (env `BEDROCK_MODEL_ID`), not one reported by Bedrock |
+| `model_id` | string | | Configured Bedrock model or inference profile id (env `BEDROCK_MODEL_ID`), not one reported by Bedrock; in the local demo, the Ollama model name (env `OLLAMA_MODEL_NAME`, #42) |
 | `prompt_version` | string | | `SummaryPrompt.VERSION`, e.g. `daily-summary-v4` |
 | `unverified_numbers` | array of string | | Numbers in `summary` not found in the facts prompt, as written; empty when all match. A warning, never a failure |
 

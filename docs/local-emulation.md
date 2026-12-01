@@ -184,6 +184,32 @@ With `AEMET_API_KEY` set, `demo.sh` stores the key in Floci's SSM and runs the `
 failure-queue message even on success; the report does not name the AEMET day; the key is passed as a command-line
 argument, so it shows in the local process list while `aws ssm put-parameter` runs.
 
+## Insights on Ollama and Trino (#42)
+
+After gold, `demo.sh` runs the insights Lambda deployed to Floci with local adapters, chosen by environment
+variables that `InsightsHandler` reads (`insights/CLAUDE.md`): `OLLAMA_BASE_URL` + `OLLAMA_MODEL_NAME` replace
+Bedrock with `ollama/ollama:0.40.19` (compose service, CPU only), and `TRINO_JDBC_URL` replaces Athena with the
+compose Trino over JDBC (`trino-jdbc` 483), running the same `GoldQuery` text. `demo.sh` sets them with
+`aws lambda update-function-configuration`, which Floci applies (checked: the next invocation used them). CDK is
+unchanged, so the AWS deploy stays Bedrock + Athena. Measured on 2026-12-01, same machine as above:
+
+- The Lambda container reaches `ollama:11434` and `trino:8080` by service name on the compose network.
+- `qwen2.5:1.5b` (986 MB download into the `ollama-models` volume, removed by `down.sh`): the invocation took 9 to
+  24 s, Trino read included (24 s after a redeploy: cold Lambda and model load). A whole fresh run, model download included, took 2 min 47 s; a
+  re-run on the same containers 1 min 20 s.
+- Report: the summary text, `model_id` `qwen2.5:1.5b`, `unverified_numbers` and two facts recomputed in SQL from
+  gold (same Trino and tables as the Lambda, so they check the Java arithmetic and the JSON, not the read path):
+  `hours_in_day` against the number of complete `real` hours in `fact_demand_hourly` (`interval_count` 12, not
+  `dim_date.hours_in_day`, which comes from the same `SpanishDay.hours()` as the summary), and
+  `avg_real_demand_mw` against `avg(avg_demand_mw)`. On 2026-10-25: 25 = 25 and 25028.45 = 25028.45. A re-run
+  overwrites the same `summary.json` key (one object under `insights/`).
+- The 23-hour day, `demo.sh 2026-03-29` (decided in #42 review): silver 1104 rows (4 × 276), gold 92 (4 × 23),
+  `hours_in_day` 23 = 23 complete hours, `avg_real_demand_mw` 26246.62 = 26246.62, no unverified numbers,
+  invocation 11 s, 1 min 54 s in all.
+- Quality is out of scope, and it shows: the 1.5B model called the average "a demand of 25,028 MW at 24:00 CET",
+  and `NumberCheck` flagged `24` as unverified. The facts in the JSON are computed in Java and stay right
+  (ADR-003); only the prose is weaker than a larger model's. `OLLAMA_MODEL=<tag> demo.sh` tries another model.
+
 ## Risks and notes
 
 - Floci changes fast (2.4.0, 2.5.0, 2.6.0 in six weeks). `floci/floci` is pinned, but Floci itself pulls
@@ -192,5 +218,5 @@ argument, so it shows in the local process list while `aws ssm put-parameter` ru
   127.0.0.1 only, because Floci's API takes any keys; never publish it on other interfaces.
 - CDK printed nothing about the endpoint: `AWS_ENDPOINT_URL` is honoured by the CDK CLI 2.1149.0 (observed: stacks
   appear in Floci), but this is not in the CDK docs (unverified).
-- Not tested: Spark on EMR Serverless in Floci (the stack has none; `transform: true` fails as `TransformUnavailable`), the insights Lambda (Bedrock), the Scheduler firing, IAM
+- Not tested: Spark on EMR Serverless in Floci (the stack has none; `transform: true` fails as `TransformUnavailable`), Bedrock (the insights Lambda runs on Ollama locally, #42), the Scheduler firing, IAM
   enforcement, S3A reads of bronze.

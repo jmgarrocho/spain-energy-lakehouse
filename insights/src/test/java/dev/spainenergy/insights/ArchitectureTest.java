@@ -19,6 +19,15 @@ class ArchitectureTest {
             .dependOnClassesThat()
             .resideInAnyPackage("software.amazon..", "com.amazonaws..", "dev.langchain4j..");
 
+    /** #42: JDBC (the Trino reader) is an adapter concern, like the AWS SDK. */
+    @ArchTest
+    static final ArchRule onlyAdaptersUseJdbc = noClasses()
+            .that()
+            .resideOutsideOfPackage("..adapters..")
+            .should()
+            .dependOnClassesThat()
+            .resideInAnyPackage("java.sql..", "io.trino..");
+
     @ArchTest
     static final ArchRule applicationAndPortsDoNotDependOnAdapters = noClasses()
             .that()
