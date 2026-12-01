@@ -25,11 +25,12 @@ logged in `AI-LOG.md` is the `estimator` subagent's breakdown, approved by the h
 | #31 | Glue table over insights daily summaries + `unverified_numbers` query | `infra` | v1.1 | 1 h | #13, #26 |
 | #38 | Spike: run the pipeline locally on the Floci AWS emulator | all | v1.1 | 4 h | #15 |
 | #40 | Local demo with Docker Compose: Floci + Trino | `scripts`, `docs` | v1.1 | 3 h | #38 |
+| #42 | Insights in the local demo: Ollama instead of Bedrock, gold through Trino | `insights`, `scripts` | v1.1 | 4 h | #40, #12 |
 | #26 | Wire the insights Lambda into CDK and the daily pipeline | `infra` | v1.0 | 2 h | #10, #12 |
 | #33 | First deploy and demo run of the pipeline in AWS | `infra` | v1.0 | 2 h | #10, #13, #26 |
 | #16 | Light docs: README, C4, data model, ADRs, AI-LOG summary | `docs` | v1.0 | 4 h | all v1.0 |
 
-**v1.0** = #1–#3, #5–#7, #9, #10, #12, #13, #26, #33, #16 · **v1.1** = #4, #8, #11, #14, #15, #31, #35, #38, #40.
+**v1.0** = #1–#3, #5–#7, #9, #10, #12, #13, #26, #33, #16 · **v1.1** = #4, #8, #11, #14, #15, #31, #35, #38, #40, #42.
 #10 and #26 moved to v1.0 after #12: without them gold never exists in AWS (the transform step is a placeholder), so
 #13 has no data to query and the daily summary never runs.
 Next: #10 → #26 → #13 → #33 → #16. #33 (demo run) goes before #16 so the final docs report measured results

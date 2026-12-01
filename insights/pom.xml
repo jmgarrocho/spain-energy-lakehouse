@@ -45,6 +45,16 @@
                 </exclusion>
             </exclusions>
         </dependency>
+        <!-- Local demo only (#42): Ollama instead of Bedrock, chosen by OLLAMA_BASE_URL in InsightsHandler. -->
+        <dependency>
+            <groupId>dev.langchain4j</groupId>
+            <artifactId>langchain4j-ollama</artifactId>
+        </dependency>
+        <!-- Local demo only (#42): gold read through Trino instead of Athena, chosen by TRINO_JDBC_URL. -->
+        <dependency>
+            <groupId>io.trino</groupId>
+            <artifactId>trino-jdbc</artifactId>
+        </dependency>
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>
             <artifactId>jackson-databind</artifactId>

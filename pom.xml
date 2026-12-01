@@ -45,6 +45,9 @@
         <!-- insights only: the same Jackson as langchain4j-core 1.24.0. Not in dependencyManagement, because a
              managed version would also override Spark's own Jackson in spark-jobs and break it. -->
         <jackson.version>2.23.0</jackson.version>
+        <!-- Local demo only (#42): the insights Lambda reads gold through the compose Trino, same version as the
+             trinodb/trino image in docker-compose.yml. -->
+        <trino.jdbc.version>483</trino.jdbc.version>
 
         <!-- Testing -->
         <junit.version>6.1.3</junit.version>
@@ -128,6 +131,16 @@
                 <groupId>dev.langchain4j</groupId>
                 <artifactId>langchain4j-bedrock</artifactId>
                 <version>${langchain4j.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>dev.langchain4j</groupId>
+                <artifactId>langchain4j-ollama</artifactId>
+                <version>${langchain4j.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.trino</groupId>
+                <artifactId>trino-jdbc</artifactId>
+                <version>${trino.jdbc.version}</version>
             </dependency>
             <dependency>
                 <groupId>software.amazon.awscdk</groupId>

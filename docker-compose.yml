@@ -1,6 +1,7 @@
-# Local demo (#40): Floci emulates AWS, Trino queries the Iceberg tables through Floci's Glue and S3.
+# Local demo (#40): Floci emulates AWS, Trino queries the Iceberg tables through Floci's Glue and S3, and Ollama
+# (#42) stands in for Bedrock in the insights Lambda.
 # Start it with scripts/local/demo.sh and remove it with scripts/local/down.sh (README, "Run locally").
-# Both ports are bound to 127.0.0.1 only: Floci's API accepts any keys and can start containers through the
+# Every port is bound to 127.0.0.1 only: Floci's API accepts any keys and can start containers through the
 # Docker socket, so it must never be reachable from other machines.
 name: lakehouse-local
 
@@ -47,9 +48,28 @@ services:
         condition: service_healthy
     networks: [lakehouse]
 
+  # Local LLM for the daily summary (#42), CPU only (Docker on macOS has no GPU). demo.sh pulls the model into the
+  # ollama-models volume on the first run; down.sh removes the volume with the rest.
+  ollama:
+    image: ollama/ollama:0.40.19
+    container_name: lakehouse-ollama
+    ports:
+      - "127.0.0.1:11434:11434"
+    volumes:
+      - ollama-models:/root/.ollama
+    healthcheck:
+      # The image has no curl; `ollama list` asks the running server.
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 5s
+    networks: [lakehouse]
+
 networks:
   lakehouse:
     name: lakehouse-local
 
 volumes:
   floci-data:
+  ollama-models:

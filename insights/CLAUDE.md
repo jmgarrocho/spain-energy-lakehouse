@@ -9,14 +9,16 @@ dev.spainenergy.insights
   ports/         GoldDemandReader, SummaryWriter (the LLM), SummaryStore and the types they use (HourlyDemand,
                  DemandSeries = a day's real + forecasted rows, GeneratedSummary)
   adapters/in/   InsightsHandler: Lambda entry point
-  adapters/out/  athena/AthenaGoldReader, llm/LangChain4jSummaryWriter, s3/S3SummaryStore
+  adapters/out/  GoldQuery + GoldRows (the gold SQL and its cell parsing, shared by both readers),
+                 athena/AthenaGoldReader, trino/TrinoGoldReader (local demo), llm/LangChain4jSummaryWriter,
+                 s3/S3SummaryStore
 ```
-- Only `adapters/` may import `software.amazon.*`, `com.amazonaws.*` or `dev.langchain4j.*`.
+- Only `adapters/` may import `software.amazon.*`, `com.amazonaws.*`, `dev.langchain4j.*`, `java.sql.*` or `io.trino.*`.
 - The numbers are computed in Java (`DailyFacts`); the LLM only turns them into prose. The prompt holds the
   facts and nothing else (no raw rows), and nothing is ever parsed back from the LLM text. Decided in ADR-003.
 - `SummaryPrompt.VERSION` changes whenever the prompt text changes; it is stored with every summary. The fixed
   instructions (`SummaryPrompt.SYSTEM`) go as the system message and the facts as the only user message (decided in
-  #12); temperature 0 and max output tokens are set on the Bedrock model in the wiring.
+  #12); temperature 0 and max output tokens (400) are set on the model in the wiring, Bedrock or Ollama (`numPredict`).
 - `NumberCheck` compares the numbers in the LLM text with those in the facts prompt (by absolute value, thousands
   commas removed). Unmatched ones go to `unverified_numbers` in the JSON and a WARN log line; the run never fails
   for them (decided in #12). Limits: numbers in words are not seen; a correct value in another unit (`21.15 GW`)
@@ -39,7 +41,7 @@ dev.spainenergy.insights
   day (the pipeline runs gold, then insights). Decided in #12; see `docs/model/gold.md`, Load rules.
 - Event `{"date": "YYYY-MM-DD"}` (optional; default yesterday in Spain). Same contract as `ingestion`: a malformed
   date, today or a future day fails before any query.
-- Jar: shaded, ~16.5 MB. Netty and the Apache HTTP clients are excluded; every AWS client (Athena, S3, Bedrock)
+- Jar: shaded, ~27 MB (~16.5 MB before #42; `trino-jdbc` adds ~10.4 MB, `langchain4j-ollama` uses the JDK HTTP client). Netty and the Apache HTTP clients are excluded; every AWS client (Athena, S3, Bedrock)
   uses the URLConnection client. LangChain4j's async Bedrock client (Netty) is created lazily and never used.
 - Athena polling is bounded (`ATHENA_MAX_POLLS` = 60 checks, 1 s apart, ~60 s). Past it the reader calls
   `StopQueryExecution` and fails with the query id (decided in #12), so the Lambda role needs
@@ -47,9 +49,9 @@ dev.spainenergy.insights
 - Bedrock: only the AWS SDK retries, inside a 60 s `apiCallTimeout`; LangChain4j retries are off (`maxRetries(0)`;
   its default is 2). Worst case of one invocation: ~60 s Athena + ~60 s Bedrock ≈ 2 min, so the Lambda timeout
   (CDK follow-up) should be about 3 min. Decided in #12.
-- A NULL, missing or unreadable cell from Athena fails with the row number, series, hour and column name
+- A NULL, missing or unreadable cell from the gold reader (Athena or Trino, both through `GoldRows`) fails with the row number, series, hour and column name
   (decided in #12); nothing is filtered out in SQL.
-- Tests use hand-written fakes (ports, `AthenaClient`, `S3Client`, LangChain4j `ChatModel`); no network.
+- Tests use hand-written fakes (ports, `AthenaClient`, `S3Client`, LangChain4j `ChatModel`, JDBC `Connection`/`Statement`/`ResultSet` in `FakeJdbc`); no network.
 
 Environment (production wiring in `InsightsHandler`):
 | Variable | Purpose |
@@ -57,7 +59,15 @@ Environment (production wiring in `InsightsHandler`):
 | `BUCKET_NAME` | Lake bucket for the summary |
 | `ATHENA_WORKGROUP` | Athena workgroup (default `primary`) |
 | `ATHENA_OUTPUT_LOCATION` | `s3://…/` for query results; optional if the workgroup sets one (CDK leaves it unset: the `lakehouse` workgroup enforces its own) |
-| `BEDROCK_MODEL_ID` | Bedrock model or inference profile id (e.g. a Claude Haiku EU profile, unverified) |
+| `BEDROCK_MODEL_ID` | Bedrock model or inference profile id (e.g. a Claude Haiku EU profile, unverified); not needed with Ollama |
+| `OLLAMA_BASE_URL`, `OLLAMA_MODEL_NAME` | Local demo only (#42): both set → Ollama instead of Bedrock, `model_id` = the Ollama model name; one without the other fails at startup |
+| `TRINO_JDBC_URL` | Local demo only (#42): set → gold read through Trino over JDBC (`TrinoGoldReader`) instead of Athena |
+
+The choice is made once in `InsightsHandler.wiring(env)`; a blank value counts as unset. CDK sets none of the local
+variables, so the deployed Lambda is Bedrock + Athena; `scripts/local/demo.sh` sets them on the Lambda deployed to
+Floci. Ollama runs with temperature 0, `numPredict` 400 (the same cap) and a 150 s timeout, below the 3 min Lambda
+timeout; no LangChain4j retries. Trino runs the same `GoldQuery` text as Athena (`to_iso8601` exists in both), with
+a 20 s JDBC query timeout, so the local worst case (~20 s + 150 s) stays below the Lambda timeout.
 
 Before the first real run (with #13): check that Athena returns `to_iso8601(hour_start_utc)` with an offset
 (`…Z` or `+00:00`), i.e. that it reads the column as `timestamp with time zone`. `AthenaGoldReader` parses it with
