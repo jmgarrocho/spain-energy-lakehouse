@@ -53,6 +53,9 @@
         <!-- Last LocalStack community tag usable without an auth token (newer images require one since 2026-03-23).
              https://blog.localstack.cloud/the-road-ahead-for-localstack/ -->
         <localstack.image>localstack/localstack:4.12</localstack.image>
+        <!-- Floci, a LocalStack-compatible emulator (MIT), tried in spike #38: docs/local-emulation.md.
+             Run the ingestion ITs on it with -Pfloci (ingestion pom). -->
+        <floci.image>floci/floci:2.6.0</floci.image>
 
         <!-- Plugins -->
         <compiler.plugin.version>3.16.0</compiler.plugin.version>
@@ -61,6 +64,9 @@
         <shade.plugin.version>3.6.2</shade.plugin.version>
         <enforcer.plugin.version>3.7.0</enforcer.plugin.version>
         <exec.plugin.version>3.7.0</exec.plugin.version>
+        <!-- Used by the Floci scripts (dependency:build-classpath, help:evaluate), spike #38. -->
+        <dependency.plugin.version>3.11.0</dependency.plugin.version>
+        <help.plugin.version>3.6.0</help.plugin.version>
         <spotless.plugin.version>3.12.0</spotless.plugin.version>
         <palantir.format.version>2.103.0</palantir.format.version>
     </properties>
@@ -176,6 +182,16 @@
                     <groupId>org.codehaus.mojo</groupId>
                     <artifactId>exec-maven-plugin</artifactId>
                     <version>${exec.plugin.version}</version>
+                </plugin>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-dependency-plugin</artifactId>
+                    <version>${dependency.plugin.version}</version>
+                </plugin>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-help-plugin</artifactId>
+                    <version>${help.plugin.version}</version>
                 </plugin>
             </plugins>
         </pluginManagement>

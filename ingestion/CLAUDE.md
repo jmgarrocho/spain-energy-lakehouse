@@ -37,3 +37,5 @@ dev.spainenergy.ingestion
 - End-to-end tests (`*IT`, Failsafe, after `package`): the shaded jar runs in a child JVM through the no-arg
   constructor against LocalStack S3 (Testcontainers, image pinned in the parent pom). They need Docker and are
   skipped without it; CI (GitHub Actions `ubuntu-latest`) has Docker, so they run there. Added in #15.
+  `-Pfloci` (profile in the ingestion pom, image `floci.image` in the parent pom) runs them on Floci instead (the image is declared a compatible substitute;
+  all 12 pass, spike #38, `docs/local-emulation.md`). The default stays `localstack/localstack:4.12`.

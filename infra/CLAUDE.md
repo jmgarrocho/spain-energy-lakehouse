@@ -17,6 +17,9 @@ Rules:
   Optional `aemetApiKeyParameter` (default `/spain-energy-lakehouse/aemet-api-key`): the name of the SSM
   SecureString with the AEMET key (#35). A name Parameter Store would refuse (characters outside `a-zA-Z0-9_.-/`,
   a hierarchy without a leading `/`, more than 15 levels or 900 characters, an `aws`/`ssm` prefix, an ARN) fails synth.
+  Optional `emr` (default `true`): `-c emr=false` leaves out the EMR Serverless application, for an account whose
+  EMR Serverless vCPU quota (`L-D05C8A75`) is 0; a `transform: true` request then fails as `TransformUnavailable`
+  and the state machine gets no EMR permissions (ADR-006, decided in #33).
   Account and region come from the CLI profile (`CDK_DEFAULT_ACCOUNT`, `CDK_DEFAULT_REGION`).
 - Cost: no VPC on Lambdas, every log group `RetentionDays.ONE_WEEK`, no Glue jobs, no MWAA. Tests enforce the first two.
 - IAM: explicit `PolicyStatement`s, no `grantReadWrite`-style helpers that add extra actions; the Spark role never

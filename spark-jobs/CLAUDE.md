@@ -4,6 +4,10 @@
   Tests run Spark on the build JDK (21) with the `--add-opens` flags in `spark.test.jvm.options`
   (spark-jobs pom); this works for local tests but is not an officially supported Spark runtime.
 - One Iceberg catalog named `lake` (`SparkSessions`): Hadoop catalog on disk locally, Glue on AWS.
+  Optional `LAKE_*` environment variables (`SparkSessions.GLUE_OVERRIDES`) point the GLUE catalog at a local
+  emulator (Floci, spike #38); they are unset in AWS, where nothing changes. `LAKE_GLUE_ENDPOINT` and
+  `LAKE_S3_ENDPOINT` go together or the session fails, so data and tables never split between the emulator and
+  the real account (decided in #38).
 - Dataset API with explicit schemas (`StructType`) or Java beans/encoders; never infer schemas from bronze.
 - Tables are Apache Iceberg in the Glue Data Catalog. Writes are idempotent: `MERGE INTO` on the grain keys.
 - Timestamps in UTC (`TimestampType`); derive Spain local date/hour only as extra columns.

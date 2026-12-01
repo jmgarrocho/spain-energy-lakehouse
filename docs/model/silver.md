@@ -53,7 +53,7 @@ columns overwritten by `MERGE` could not, and survives Iceberg snapshot expirati
 | `table_name` | string | Loaded table, e.g. `silver.ree_demand` |
 | `local_date` | date | Loaded day in Europe/Madrid; joins to the table's `local_date` |
 | `loaded_at_utc` | timestamp | Job start time, UTC |
-| `bronze_path` | string | Bronze file read; null when the load read an Iceberg table |
+| `bronze_path` | string | Bronze file read; null when the load read an Iceberg table. `s3://` on AWS; a local `file://` copy when the job runs outside AWS (local tests, the Floci spike #38), where `bronze_sha256` still identifies the bytes |
 | `bronze_sha256` | string | SHA-256 of the bytes read. Bronze keys are overwritten on re-ingestion, so the path alone does not identify the version; the hash does. Null when the load read an Iceberg table |
 | `source_table` | string | Iceberg table read, e.g. `silver.ree_demand` for gold loads; null for bronze loads |
 | `source_snapshot_id` | bigint | Snapshot of `source_table` read (pinned with `VERSION AS OF`); null for bronze loads |

@@ -12,12 +12,12 @@ import software.amazon.awscdk.services.iam.PolicyStatement;
 import software.amazon.awscdk.services.lambda.IFunction;
 import software.amazon.awscdk.services.s3.IBucket;
 import software.amazon.awscdk.services.sqs.IQueue;
-import software.amazon.awscdk.services.stepfunctions.Chain;
 import software.amazon.awscdk.services.stepfunctions.Choice;
 import software.amazon.awscdk.services.stepfunctions.Condition;
 import software.amazon.awscdk.services.stepfunctions.CustomState;
 import software.amazon.awscdk.services.stepfunctions.DefinitionBody;
 import software.amazon.awscdk.services.stepfunctions.Fail;
+import software.amazon.awscdk.services.stepfunctions.IChainable;
 import software.amazon.awscdk.services.stepfunctions.JsonPath;
 import software.amazon.awscdk.services.stepfunctions.Pass;
 import software.amazon.awscdk.services.stepfunctions.RetryProps;
@@ -45,6 +45,9 @@ public final class DailyPipeline extends Construct {
 
     /** Room for a backfill of several days, or a few days with the Spark job runs (infra/CLAUDE.md). */
     static final Duration EXECUTION_TIMEOUT = Duration.hours(2);
+
+    /** Error of a {@code transform} request when the stack has no EMR Serverless application ({@code -c emr=false}). */
+    static final String TRANSFORM_UNAVAILABLE = "TransformUnavailable";
 
     /**
      * Errors that need time to clear (throttling, REE down), retried slowly. Lambda service errors are retried fast
@@ -91,13 +94,12 @@ public final class DailyPipeline extends Construct {
             IFunction ingestion,
             IFunction insights,
             IQueue failures,
-            SparkJobs sparkJobs,
+            SparkJobs sparkJobs, // null when the stack has no EMR Serverless application (-c emr=false)
             IBucket lake) {
         super(scope, id);
         Objects.requireNonNull(ingestion, "ingestion");
         Objects.requireNonNull(insights, "insights");
         Objects.requireNonNull(failures, "failures");
-        Objects.requireNonNull(sparkJobs, "sparkJobs");
         Objects.requireNonNull(lake, "lake");
         // The jobs take the bucket root as bronze root and Iceberg warehouse (table locations: BronzeToSilverJob).
         String lakeRoot = "s3://" + lake.getBucketName();
@@ -126,36 +128,53 @@ public final class DailyPipeline extends Construct {
                 .build();
         addSlowRetry(ingest);
 
-        // Bronze -> silver, then silver -> gold, for the date the ingestion resolved (#10). `.sync` waits for the job
-        // run to end; a failed or timed-out run fails the state, so the day and the execution fail and the
-        // EventBridge rule below sends the alert. No Retry: a Spark failure is not transient, and every run costs.
-        // https://docs.aws.amazon.com/step-functions/latest/dg/connect-emr-serverless.html
-        CustomState bronzeToSilver = sparkJob(
-                "BronzeToSilver",
-                "dev.spainenergy.sparkjobs.BronzeToSilverJob",
-                "bronze-to-silver",
-                "'--bronze-root', '" + lakeRoot + "', ",
-                sparkJobs,
-                lakeRoot);
-        CustomState silverToGold = sparkJob(
-                "SilverToGold", "dev.spainenergy.sparkjobs.SilverToGoldJob", "silver-to-gold", "", sparkJobs, lakeRoot);
-        // The summary stores no gold snapshot id, so every gold run for a day re-runs its summary (decided in #12).
-        // The date is the Spanish day the ingestion resolved, never a UTC date; the same date overwrites the same key.
-        LambdaInvoke summarize = LambdaInvoke.Builder.create(this, "Insights")
-                .comment("Write the day's LLM summary from gold (same key on re-runs)")
-                .lambdaFunction(insights)
-                .payload(TaskInput.fromObject(Map.of("date", JsonPath.stringAt("$.ingestion.date"))))
-                .payloadResponseOnly(true)
-                .retryOnServiceExceptions(true)
-                .resultPath("$.insights")
-                .build();
-        summarize.addRetry(RetryProps.builder()
-                .errors(INSIGHTS_SLOW_RETRY_ERRORS)
-                .interval(Duration.seconds(30))
-                .maxAttempts(3)
-                .backoffRate(2)
-                .build());
-        Chain transform = bronzeToSilver.next(silverToGold).next(summarize);
+        // Without EMR Serverless (`-c emr=false`, e.g. an account whose vCPU quota is 0: ADR-006, #33) a transform
+        // request fails loudly instead of being skipped, so the alert says why no gold was written.
+        IChainable transform;
+        if (sparkJobs == null) {
+            transform = Fail.Builder.create(this, TRANSFORM_UNAVAILABLE)
+                    .error(TRANSFORM_UNAVAILABLE)
+                    .cause("EMR Serverless is not deployed in this stack (-c emr=false): transform is unavailable")
+                    .build();
+        } else {
+            // Bronze -> silver, then silver -> gold, for the date the ingestion resolved (#10). `.sync` waits for the
+            // job
+            // run to end; a failed or timed-out run fails the state, so the day and the execution fail and the
+            // EventBridge rule below sends the alert. No Retry: a Spark failure is not transient, and every run costs.
+            // https://docs.aws.amazon.com/step-functions/latest/dg/connect-emr-serverless.html
+            CustomState bronzeToSilver = sparkJob(
+                    "BronzeToSilver",
+                    "dev.spainenergy.sparkjobs.BronzeToSilverJob",
+                    "bronze-to-silver",
+                    "'--bronze-root', '" + lakeRoot + "', ",
+                    sparkJobs,
+                    lakeRoot);
+            CustomState silverToGold = sparkJob(
+                    "SilverToGold",
+                    "dev.spainenergy.sparkjobs.SilverToGoldJob",
+                    "silver-to-gold",
+                    "",
+                    sparkJobs,
+                    lakeRoot);
+            // The summary stores no gold snapshot id, so every gold run for a day re-runs its summary (decided in #12).
+            // The date is the Spanish day the ingestion resolved, never a UTC date; the same date overwrites the same
+            // key.
+            LambdaInvoke summarize = LambdaInvoke.Builder.create(this, "Insights")
+                    .comment("Write the day's LLM summary from gold (same key on re-runs)")
+                    .lambdaFunction(insights)
+                    .payload(TaskInput.fromObject(Map.of("date", JsonPath.stringAt("$.ingestion.date"))))
+                    .payloadResponseOnly(true)
+                    .retryOnServiceExceptions(true)
+                    .resultPath("$.insights")
+                    .build();
+            summarize.addRetry(RetryProps.builder()
+                    .errors(INSIGHTS_SLOW_RETRY_ERRORS)
+                    .interval(Duration.seconds(30))
+                    .maxAttempts(3)
+                    .backoffRate(2)
+                    .build());
+            transform = bronzeToSilver.next(silverToGold).next(summarize);
+        }
         Pass skipTransform = Pass.Builder.create(this, "SkipTransform").build();
         Choice transformRequested = Choice.Builder.create(this, "TransformRequested")
                 .build()
@@ -213,7 +232,9 @@ public final class DailyPipeline extends Construct {
                         setDefaults.next(applyInput).next(countDates).next(validInput)))
                 .timeout(EXECUTION_TIMEOUT)
                 .build();
-        grantSparkJobs(sparkJobs);
+        if (sparkJobs != null) {
+            grantSparkJobs(sparkJobs);
+        }
 
         // Status change events are sent automatically for Standard workflows (best effort).
         // https://docs.aws.amazon.com/step-functions/latest/dg/eventbridge-integration.html

@@ -143,4 +143,13 @@
             </plugin>
         </plugins>
     </build>
+    <profiles>
+        <!-- -Pfloci runs the LocalStack ITs on Floci (floci.image in the parent pom), spike #38. -->
+        <profile>
+            <id>floci</id>
+            <properties>
+                <localstack.image>${floci.image}</localstack.image>
+            </properties>
+        </profile>
+    </profiles>
 </project>

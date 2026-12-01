@@ -1,0 +1,160 @@
+# Local emulation with Floci (spike #38)
+
+Can [Floci](https://github.com/floci-io/floci) run this project locally with no AWS account? Tried on 2026-12-01
+with **`floci/floci:2.6.0`** (released 2026-11-30, MIT, image digest
+`sha256:8e4febf54c41f18b68d7970e81143fea68ed5f50c54688fae0f23a122587a7b5`) on Docker Desktop 28.3.0, macOS arm64.
+It does not replace the real AWS demo run (#33).
+
+## Result
+
+| # | Question | Result | Evidence (summary) |
+|---|---|---|---|
+| 1 | Ingestion ITs on Floci | **Go** | 12/12 `IngestionHandlerLocalStackIT` pass, no assertion changed; 13.8 s vs 15.5 s on LocalStack 4.12 |
+| 2 | CDK deploy of `Lakehouse` | **Partial** | `CREATE_COMPLETE` in 5 s, but 10 resources are stubs (Glue databases, Athena workgroup and saved queries); `LakehouseBudget` blocked by CDK validation |
+| 3 | Pipeline on Floci | **Go** | Java 21 Lambda writes the REE file to bronze; `{"dates": []}` fails as `InvalidInput`, 1 message in the failure queue |
+| 4 | Spark + Iceberg + Glue | **Go** (bronze read from disk) | Two `BronzeToSilverJob` runs: `silver.ree_demand` = 1200 rows; gold also runs twice (100 fact rows) |
+| 5 | Query through Athena (DuckDB) | **Partial** | Iceberg tables read through Glue; 3 of 7 saved queries work, 4 fail on Trino-only features |
+
+**Recommendation:** Floci is good enough for a local demo of ingestion → bronze → silver → gold and for the ITs.
+It is not a faithful Athena: queries need Trino (or real Athena) to be checked. Follow-up stories, in order:
+1. A `docker compose` local demo (Floci + the scripts below), with a Trino container for the saved queries.
+2. Switch the ITs' default image to Floci only if `localstack/localstack:4.12` stops working (decided in #38: keep
+   LocalStack as the default for now). Until then `-Pfloci` runs them on Floci; the switch is one property.
+
+## How to reproduce
+
+Docker must be running. Every command goes to Floci, never to AWS: `scripts/floci/env.sh` sets
+`AWS_ENDPOINT_URL=http://localhost:4566`, dummy keys (`test`/`test`) and `/dev/null` as the AWS config and
+credentials files, so a client that ignores the endpoint is rejected by AWS instead of using the real account.
+
+```bash
+scripts/floci/start.sh                                   # Floci on 127.0.0.1:4566, Docker socket (≈2 s)
+B=$(scripts/floci/deploy.sh | tail -1)                   # mvn package, cdk bootstrap + deploy Lakehouse (≈44 s)
+scripts/floci/run-pipeline.sh '{"dates": ["2026-10-25"]}'  # REE to bronze (AEMET fails, see criterion 3)
+scripts/floci/run-pipeline.sh '{"dates": []}'              # InvalidInput (purges the failure queue first)
+scripts/floci/run-spark-job.sh "$B" bronze-to-silver     # rebuilds the jar; run twice: still 1200 rows
+scripts/floci/run-spark-job.sh "$B" silver-to-gold
+scripts/floci/athena-query.sh "$B" "SELECT count(*) FROM silver.ree_demand"
+mvn -B -pl ingestion -am verify -Pfloci                 # criterion 1 (floci.image in the parent pom)
+```
+
+The whole sequence above was run three times: once while exploring, then twice from a fresh Floci container with
+the committed scripts (the last one with `-c emr=false`); all gave the same results.
+
+## 1. Ingestion ITs on Floci: go
+
+- Change: the IT declares the configured image a compatible substitute
+  (`DockerImageName.asCompatibleSubstituteFor("localstack/localstack")`), so Testcontainers' `LocalStackContainer`
+  accepts `floci/floci:2.6.0`. The readiness check worked without changes.
+- `mvn -B -pl ingestion verify -Dlocalstack.image=floci/floci:2.6.0`: 12 tests, 0 failures, 13.76 s. Same run on
+  `localstack/localstack:4.12`: 12 tests, 0 failures, 15.54 s. The Failsafe report shows
+  `localstack.image=floci/floci:2.6.0`.
+- Without Docker the IT is still skipped (`LocalStackItSkipsWithoutDockerTest`, unchanged). The default image stays
+  LocalStack 4.12 (`LocalStackImageSubstituteTest.parentPomKeepsLocalStack412AsDefaultImage`); `floci.image` is
+  pinned next to it in the parent `pom.xml`, and the `floci` profile of the ingestion pom sets
+  `localstack.image=${floci.image}`, so `-Pfloci` runs the ITs on Floci without repeating the version.
+
+## 2. CDK on Floci: partial
+
+- `cdk bootstrap aws://000000000000/eu-north-1` works (the `CDKToolkit` stack and the assets bucket). Floci's
+  STS answers account `000000000000`.
+- `cdk deploy --all` stops before calling Floci: CDK's own synth-time validation rejects `AWS::Budgets::Budget`
+  in eu-north-1, the same problem as #33 (fixed there by ADR-005, not merged yet). `cdk deploy Lakehouse
+  --exclusively` deploys the lake without it.
+- `Lakehouse` is deployed with `-c emr=false` (the flag of ADR-006, brought from the #33 branch into this one:
+  decided in #38) and reaches `CREATE_COMPLETE` in 5 s, with the three jar assets (17.5, 16.5 and 117 MB)
+  published; `deploy.sh` takes ≈47 s in all. No EMR resource is in the stack. The first runs of the spike used
+  `main` without the flag, so with the EMR Serverless application: Floci created it too, also `CREATE_COMPLETE`.
+- Floci **stubs** 10 resources (log: `Stubbing unsupported resource type ...: nothing is created for it`):
+
+  | Type | Count | Effect |
+  |---|---|---|
+  | `AWS::Glue::Database` | 2 | `silver` and `gold` do not exist; `run-spark-job.sh` creates them with `aws glue create-database` |
+  | `AWS::Athena::WorkGroup` | 1 | `athena-query.sh` uses the `primary` workgroup with an explicit output location |
+  | `AWS::Athena::NamedQuery` | 7 | The saved queries are not stored; criterion 5 runs the `.sql` files directly |
+
+- Created for real: S3 bucket and policy, both Lambdas (`java21`, `arm64`), IAM roles and policies, log groups,
+  SQS queue and policy, SNS topic and subscription, CloudWatch alarm, EventBridge rule, Scheduler schedule, state
+  machine. IAM policies are stored, not enforced (unverified: not tested with a denied
+  call). The SNS email is not sent (no mail delivery in an emulator).
+- Setting `FLOCI_SERVICES_CLOUDFORMATION_ALLOW_STUB_UNSUPPORTED_RESOURCE_TYPES=false` would fail the stack
+  instead of stubbing (from Floci's docs, not tried).
+
+## 3. Pipeline on Floci: go
+
+- Floci pulls `public.ecr.aws/lambda/java:21` and runs the shaded ingestion jar in it (Docker socket mounted).
+- `{"dates": ["2026-10-25"]}`: the `Ingest` Lambda call succeeds and writes
+  `bronze/ree/demand-real-time/date=2026-10-25/demand-real-time.json` (111,058 bytes, 4 series × 300 values: the
+  25-hour DST day) from the real REE API.
+- The execution then fails at `IngestWeather`, as expected: the SSM parameter holds a dummy key and the real AEMET
+  API answers 401. Execution history: 4 attempts (the slow retrier), then `ExecutionFailed` after ≈100 s, and the
+  EventBridge rule puts 1 message in the failure queue. So Lambda → SSM SecureString → real HTTP call, retries and
+  the failure path all work in Floci. With a real AEMET key the run would succeed (not tried: no key in the spike).
+- `{"dates": []}`: `FAILED`, error `InvalidInput`, after purging the queue exactly 1 message in it.
+- `{"dates": ["2026-10-25"], "transform": true}` on the stack without EMR: `FAILED`, error
+  `TransformUnavailable` ("EMR Serverless is not deployed in this stack (-c emr=false)"), 1 message in the queue
+  (ADR-006 behaviour, checked on Floci).
+
+## 4. Spark + Iceberg + Glue on Floci: go
+
+- New in `SparkSessions`: optional `LAKE_*` environment variables, mapped to the Iceberg AWS properties
+  (`glue.endpoint`, `s3.endpoint`, `s3.path-style-access`, `client.region`, `s3.access-key-id`,
+  `s3.secret-access-key`; names checked in the Iceberg 1.12.0 constants). Unset in AWS, so nothing changes there
+  (`SparkSessionsCatalogOverridesTest`, 7 tests). A `LAKE_` prefix rather than the SDK's own `AWS_ENDPOINT_URL`
+  so an override is never switched on by accident. `LAKE_GLUE_ENDPOINT` and `LAKE_S3_ENDPOINT` must be set together
+  or the session fails (decided at review): with only one, data and table metadata would go to different backends; `run-spark-job.sh` unsets `AWS_ENDPOINT_URL` so only these
+  variables point Iceberg at Floci.
+- The job runs on the developer JDK (21) with the `-all` jar, Spark from the `provided` classpath and the test
+  `--add-opens` flags, `spark.master=local[*]`.
+- **Bronze is read from a local copy** (`aws s3 sync` from Floci S3): reading `s3://` through Hadoop needs S3A
+  locally (`hadoop-aws`), which EMRFS provides on EMR. Not tried in the spike.
+- `BronzeToSilverJob --date 2026-10-25 --catalog glue` twice, both exit 0. Iceberg snapshots of
+  `silver.ree_demand` (read from the metadata file Glue points to): `append` +1200 (total 1200), then `overwrite`
+  +1200 / −1200 (total 1200). `silver.load_audit`: 1 row per run. Athena check: 4 series × 300 rows, 25 distinct
+  UTC hours (22:00Z on 24 Oct to 22:00Z on 25 Oct; 5-minute intervals from 22:00Z to 22:55Z).
+- Lineage caveat: because bronze is read from the local copy, `silver.load_audit.bronze_path` holds a local
+  `file://.../floci-spike/bronze/...` URI, not the `s3://<bucket>/bronze/...` key it holds in AWS, and
+  `bronze_sha256` is the hash of the synced copy (expected to be byte-identical to the S3 object, unverified).
+- `SilverToGoldJob` twice, both exit 0. Iceberg snapshots (from the metadata Glue points to):
+  `gold.fact_demand_hourly` `append` +100 (total 100), then `overwrite` +100 / −100 (total 100); `dim_date`
+  1 → 1 and `dim_series` 4 → 4 the same way. So 100 rows = 4 series × 25 hours, and the re-run adds no duplicates.
+- DST in gold, checked with ad hoc DuckDB queries (the saved `timestamp_offset_check` needs Trino, section 5):
+  `dim_date` for 2026-10-25 has `hours_in_day = 25`; the fact has 25 (`local_hour`, `utc_offset_minutes`) pairs
+  for the day, each with 1 UTC hour, 4 rows and `interval_count` 12. Local hour 2 appears twice:
+  `00:00Z` with offset 120 (CEST) and `01:00Z` with offset 60 (CET).
+- Lesson: the first run used an `-all` jar built before the `SparkSessions` change, so Iceberg's Glue client
+  ignored Floci and called the real Glue in eu-north-1. The request reached AWS Glue with the dummy key, so it was
+  rejected ("The security token included in the request is invalid"); no real credentials were used. This is why
+  `env.sh` replaces the AWS profile, and why `run-spark-job.sh` now always rebuilds the jar.
+
+## 5. Query through Athena (DuckDB): partial
+
+Floci runs Athena queries in a `floci/floci-duck:latest` sidecar (DuckDB) that reads the Iceberg tables through
+Glue. Our saved queries (`infra/src/main/resources/athena/*.sql`) were sent unchanged:
+
+| Query | Result | Reason |
+|---|---|---|
+| `weekday_vs_weekend` | Works | 1 day, 25 hours, average and peak real demand |
+| `lineage_bronze_to_gold` | Works | Gold → silver → bronze snapshots and the bronze SHA-256; `bronze_path` is the local `file://` copy (section 4) |
+| `create_view_demand_hourly_wide` | Statement succeeds, view lost | The view is not stored in Glue, so later queries cannot see it |
+| `daily_profile` | Fails | Uses the view |
+| `forecast_error_by_day` | Fails | Uses the view |
+| `timestamp_offset_check` | Fails | `to_iso8601` is a Trino function; DuckDB has no such function |
+| `files_per_partition` | Fails | Iceberg metadata tables (`"table$files"`) are Trino syntax |
+
+"Works" means the query runs on Floci's DuckDB sidecar; it is not a check of Athena (Trino), which still happens
+in the demo run (#33).
+
+Ad hoc counts, filters and `GROUP BY` work. Floci's Athena is good for smoke checks, not for validating the SQL we
+run in AWS: that needs Trino (follow-up) or the real demo (#33).
+
+## Risks and notes
+
+- Floci changes fast (2.4.0, 2.5.0, 2.6.0 in six weeks). `floci/floci` is pinned, but Floci itself pulls
+  `floci/floci-duck:latest` and `public.ecr.aws/lambda/java:21` unpinned.
+- The emulator needs the Docker socket, so it can start containers on the host. `start.sh` binds the port to
+  127.0.0.1 only, because Floci's API takes any keys; never publish it on other interfaces.
+- CDK printed nothing about the endpoint: `AWS_ENDPOINT_URL` is honoured by the CDK CLI 2.1149.0 (observed: stacks
+  appear in Floci), but this is not in the CDK docs (unverified).
+- Not tested: Spark on EMR Serverless in Floci (the stack has none; `transform: true` fails as `TransformUnavailable`), the insights Lambda (Bedrock), the Scheduler firing, IAM
+  enforcement, S3A reads of bronze.
